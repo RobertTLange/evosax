@@ -42,6 +42,7 @@ examples = [
 	"torchvision",
 	"brax",
 	"gymnax>=1.0.0,<2",
+	"six",  # gymnax 1.0.1 imports six without declaring it
 	"mediapy",
 	"ipywidgets",
 	"ipykernel",
