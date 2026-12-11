@@ -115,12 +115,17 @@ class MA_ES(CMA_ES):
         std = self.update_std(state.std, norm_p_std, params)
 
         # Update M matrix
-        M = self.update_M(state.M, p_std, state.z, params)
+        M = self.update_M(state.M, p_std, state.z, fitness, params)
 
         return state.replace(mean=mean, std=std, p_std=p_std, M=M)
 
     def update_M(
-        self, M: jax.Array, p_std: jax.Array, z: jax.Array, params: Params
+        self,
+        M: jax.Array,
+        p_std: jax.Array,
+        z: jax.Array,
+        fitness: Fitness,
+        params: Params,
     ) -> jax.Array:
         """Update the transformation matrix M.
 
@@ -130,13 +135,15 @@ class MA_ES(CMA_ES):
                 `(num_dims,)`.
             z: Standard normal samples drawn in the last `ask`, shape
                 `(population_size, num_dims)`.
+            fitness: Fitness-ranked recombination weights aligned with `z`,
+                shape `(population_size,)`.
             params: Algorithm hyperparameters.
 
         Returns:
             The updated transformation matrix, shape `(num_dims, num_dims)`.
         """
         p_std_outer = jnp.outer(p_std, p_std)
-        z_outer_w = jnp.einsum("i,ijk->jk", params.weights, jax.vmap(jnp.outer)(z, z))
+        z_outer_w = jnp.einsum("i,ij,ik->jk", fitness, z, z)
         identity = jnp.eye(self.num_dims)
         return M @ (
             identity

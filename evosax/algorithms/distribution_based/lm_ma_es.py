@@ -157,12 +157,12 @@ class LM_MA_ES(MA_ES):
         std = self.update_std(state.std, norm_p_std, params)
 
         # Update M matrix - specific to LM-MA-ES
-        M = self.update_M(state.M, state.z, params)
+        M = self.update_M(state.M, state.z, fitness, params)
 
         return state.replace(mean=mean, std=std, p_std=p_std, M=M)
 
     def update_M(  # type: ignore[override]
-        self, M: jax.Array, z: jax.Array, params: Params
+        self, M: jax.Array, z: jax.Array, fitness: Fitness, params: Params
     ) -> jax.Array:
         """Update the low-memory transformation matrix M.
 
@@ -170,6 +170,8 @@ class LM_MA_ES(MA_ES):
             M: Current direction vectors, shape `(m, num_dims)`.
             z: Standard normal samples drawn in the last `ask`, shape
                 `(population_size, num_dims)`.
+            fitness: Fitness-ranked recombination weights aligned with `z`,
+                shape `(population_size,)`.
             params: Algorithm hyperparameters.
 
         Returns:
@@ -177,4 +179,4 @@ class LM_MA_ES(MA_ES):
         """
         return (1 - params.c_c)[:, None] * M + jnp.sqrt(
             params.mu_eff * params.c_c * (2 - params.c_c)
-        )[:, None] * jnp.dot(params.weights, z)
+        )[:, None] * jnp.dot(fitness, z)

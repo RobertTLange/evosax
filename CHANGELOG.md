@@ -20,6 +20,8 @@
 - Fixed `xNES` to initialize `B = I`, sample with `z @ B.T`, and update `B`
   with the matrix exponential `B @ expm(0.5 * lr_B * grad_B)` so off-diagonal
   correlations are learned and `det(B) = 1` is preserved.
+- Fixed `MA_ES` and `LM_MA_ES` `update_M` to apply fitness-ranked recombination
+  weights (`fitness`) to `state.z` instead of unsorted `params.weights`.
 - Preserved parameter order and scalar leaves in structured populations for
   `SV_Open_ES` and `SV_CMA_ES` (#116).
 - Applied configured exploration standard-deviation schedules in `SV_Open_ES`

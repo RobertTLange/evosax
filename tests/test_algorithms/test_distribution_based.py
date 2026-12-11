@@ -5,6 +5,8 @@ import jax.numpy as jnp
 import optax
 from evosax.algorithms.distribution_based import (
     ASEBO,
+    LM_MA_ES,
+    MA_ES,
     Open_ES,
     SV_Open_ES,
     distribution_based_algorithms,
@@ -387,3 +389,50 @@ def test_xnes_updates_shape_matrix_with_expm_and_preserves_det(key):
     assert jnp.isclose(jnp.linalg.det(state.B), 1.0, atol=1e-5)
     eigvals = jnp.linalg.eigvalsh(state.B @ state.B.T)
     assert jnp.all(eigvals > 0.0)
+
+
+def test_ma_es_update_M_uses_fitness_ranked_weights(key):
+    """MA_ES rank-mu update must be permutation-invariant and rank-sensitive."""
+    algo = MA_ES(population_size=8, solution=jnp.zeros(4))
+    params = algo.default_params.replace(c_1=jnp.asarray(0.0))
+    state = algo.init(key, jnp.zeros(4), params)
+    pop, state = algo.ask(key, state, params)
+
+    fitness = jnp.arange(8, dtype=jnp.float32)
+    perm = jnp.array([5, 2, 7, 0, 4, 1, 6, 3])
+    s_orig, _ = algo.tell(key, pop, fitness, state, params)
+    s_perm, _ = algo.tell(
+        key, pop[perm], fitness[perm], state.replace(z=state.z[perm]), params
+    )
+    s_rev, _ = algo.tell(key, pop, fitness[::-1], state, params)
+
+    assert jnp.allclose(s_orig.M, s_perm.M, atol=1e-6)
+    assert not jnp.allclose(s_orig.M, s_rev.M)
+    z_sorted = state.z[::-1]
+    z_outer_expected = jnp.einsum("i,ij,ik->jk", params.weights, z_sorted, z_sorted)
+    M_expected = jnp.eye(4) + params.c_mu / 2 * (z_outer_expected - jnp.eye(4))
+    assert jnp.allclose(s_rev.M, M_expected, atol=1e-6)
+
+
+def test_lm_ma_es_update_M_uses_fitness_ranked_weights(key):
+    """LM_MA_ES direction update must use fitness-ranked weights on z."""
+    algo = LM_MA_ES(population_size=8, solution=jnp.zeros(4))
+    params = algo.default_params
+    state = algo.init(key, jnp.zeros(4), params)
+    pop, state = algo.ask(key, state, params)
+
+    fitness = jnp.arange(8, dtype=jnp.float32)
+    perm = jnp.array([5, 2, 7, 0, 4, 1, 6, 3])
+    s_orig, _ = algo.tell(key, pop, fitness, state, params)
+    s_perm, _ = algo.tell(
+        key, pop[perm], fitness[perm], state.replace(z=state.z[perm]), params
+    )
+    s_rev, _ = algo.tell(key, pop, fitness[::-1], state, params)
+
+    assert jnp.allclose(s_orig.M, s_perm.M, atol=1e-6)
+    assert not jnp.allclose(s_orig.M, s_rev.M)
+    z_w_expected = jnp.dot(params.weights, state.z[::-1])
+    M_expected = (
+        jnp.sqrt(params.mu_eff * params.c_c * (2 - params.c_c))[:, None] * z_w_expected
+    )
+    assert jnp.allclose(s_rev.M, M_expected, atol=1e-6)
