@@ -41,6 +41,8 @@ examples = [
 	"torch",
 	"torchvision",
 	"brax",
+	"mujoco<4",  # brax 0.14.2 accesses MjModel.geom_solmix removed in mujoco 4
+	"mujoco-mjx<4",  # match mujoco<4 for brax 0.14.2
 	"gymnax>=1.0.0,<2",
 	"six",  # gymnax 1.0.1 imports six without declaring it
 	"mediapy",
