@@ -106,8 +106,8 @@ class iAMaLGaM_Univariate(iAMaLGaM_Full):
         """Compute the standard deviation ratio (SDR).
 
         Averages the elites that improved on the best fitness so far, divides
-        the offset of that average from the mean elementwise by `C` and returns
-        the largest absolute component.
+        the offset of that average from the mean elementwise by `sqrt(C)` and
+        returns the largest absolute component.
 
         Args:
             improvement_mask: Boolean vector of shape `(num_elites,)` marking the
@@ -123,7 +123,7 @@ class iAMaLGaM_Univariate(iAMaLGaM_Full):
         solution_avg_imp = jnp.dot(improvement_mask, elites) / jnp.sum(improvement_mask)
 
         # Compute SDR
-        conditioned_diff = (solution_avg_imp - mean) / C
+        conditioned_diff = (solution_avg_imp - mean) / jnp.sqrt(C)
         sdr = jnp.max(jnp.abs(conditioned_diff))
         return sdr
 

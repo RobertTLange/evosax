@@ -10,6 +10,8 @@ from evosax.algorithms.distribution_based import (
     Open_ES,
     SV_Open_ES,
     distribution_based_algorithms,
+    iAMaLGaM_Full,
+    iAMaLGaM_Univariate,
     xNES,
 )
 
@@ -436,3 +438,26 @@ def test_lm_ma_es_update_M_uses_fitness_ranked_weights(key):
         jnp.sqrt(params.mu_eff * params.c_c * (2 - params.c_c))[:, None] * z_w_expected
     )
     assert jnp.allclose(s_rev.M, M_expected, atol=1e-6)
+
+
+def test_iamalgam_univariate_sdr_matches_full_and_is_scale_invariant():
+    """iAMaLGaM_Univariate SDR must divide by sqrt(C) to match diagonal Full SDR."""
+    uni = iAMaLGaM_Univariate(population_size=8, solution=jnp.zeros(2))
+    full = iAMaLGaM_Full(population_size=8, solution=jnp.zeros(2))
+
+    imp_mask = jnp.array([True, True, False, False])
+    mean = jnp.array([1.0, 2.0])
+    elites = jnp.array([[1.1, 2.4], [1.1, 2.4], [0.0, 0.0], [0.0, 0.0]])
+    c_diag = jnp.array([0.01, 0.04])  # std = [0.1, 0.2] -> SDR = max(1.0, 2.0) = 2.0
+
+    sdr_uni = uni.standard_deviation_ratio(imp_mask, elites, c_diag, mean)
+    sdr_full = full.standard_deviation_ratio(imp_mask, elites, jnp.diag(c_diag), mean)
+    assert jnp.isclose(sdr_uni, 2.0)
+    assert jnp.isclose(sdr_uni, sdr_full)
+
+    # Scale invariance: scaling offsets by k and variances by k**2 preserves SDR
+    k = 10.0
+    sdr_scaled = uni.standard_deviation_ratio(
+        imp_mask, mean + k * (elites - mean), (k**2) * c_diag, mean
+    )
+    assert jnp.isclose(sdr_scaled, sdr_uni)
