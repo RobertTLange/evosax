@@ -25,6 +25,9 @@
 - Fixed `iAMaLGaM_Univariate.standard_deviation_ratio` to divide by `sqrt(C)`
   instead of variance `C`, matching `iAMaLGaM_Full` and restoring scale
   invariance.
+- Fixed `SAMR_GA._ask` to preserve the best member unmutated (1-elitism) and
+  apply `params.std_best_limit` as the lower bound on the best member's
+  standard deviation.
 - Preserved parameter order and scalar leaves in structured populations for
   `SV_Open_ES` and `SV_CMA_ES` (#116).
 - Applied configured exploration standard-deviation schedules in `SV_Open_ES`

@@ -36,12 +36,14 @@ class Params(BaseParams):
 class SAMR_GA(PopulationBasedAlgorithm):
     """Self-Adaptation Mutation Rate Genetic Algorithm (SAMR-GA).
 
-    Every member carries its own mutation standard deviation. `ask` selects the
-    best stored member plus members drawn from the better half of the stored
-    population, perturbs their standard deviations by a random factor between
-    `1 / params.std_meta` and `params.std_meta`, and adds Gaussian noise with the
-    resulting standard deviations. `tell` replaces the stored population and
-    fitness with the evaluated candidates.
+    Every member carries its own mutation standard deviation. `ask` keeps the
+    best stored member unmutated (flooring its carried standard deviation at
+    `params.std_best_limit`) and fills the rest of the population with members
+    drawn from the better half of the stored population, perturbing their
+    standard deviations by a random factor between `1 / params.std_meta` and
+    `params.std_meta` and adding Gaussian noise with the resulting standard
+    deviations. `tell` replaces the stored population and fitness with the
+    evaluated candidates.
 
     Args:
         population_size: Number of candidate solutions sampled and evaluated per
@@ -107,17 +109,20 @@ class SAMR_GA(PopulationBasedAlgorithm):
         # Select elites for mutation
         idx = jax.random.choice(key_idx, self.num_elites, (self.population_size - 1,))
 
-        # Compute std
+        # Compute std: keep best member's std floored at std_best_limit,
+        # perturb std for the remaining offspring
         eps_std = jax.random.uniform(
-            key_eps_std, (self.population_size,), minval=-1, maxval=1
+            key_eps_std, (self.population_size - 1,), minval=-1, maxval=1
         )
-        std = jnp.concatenate([std[:1], std[idx]]) * params.std_meta**eps_std
+        std_best = jnp.maximum(params.std_best_limit, std[:1])
+        std_offspring = std[idx] * params.std_meta**eps_std
+        std = jnp.concatenate([std_best, std_offspring])
         std = jnp.clip(std, min=params.std_min, max=params.std_max)
 
-        # Mutation
-        eps_x = jax.random.normal(key_eps_x, (self.population_size, self.num_dims))
-        population = jnp.concatenate([population[:1], population[idx]])
-        population += std[:, None] * eps_x
+        # Mutation: keep best member unmutated (1-elitism), mutate offspring
+        eps_x = jax.random.normal(key_eps_x, (self.population_size - 1, self.num_dims))
+        offspring = population[idx] + std[1:, None] * eps_x
+        population = jnp.concatenate([population[:1], offspring])
 
         return population, state.replace(std=std)
 

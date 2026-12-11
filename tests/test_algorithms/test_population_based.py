@@ -6,6 +6,7 @@ from evosax.algorithms import DifferentialEvolution
 from evosax.algorithms.population_based import population_based_algorithms
 from evosax.algorithms.population_based.differential_evolution import Params
 from evosax.algorithms.population_based.pso import PSO
+from evosax.algorithms.population_based.samr_ga import SAMR_GA
 from evosax.core.fitness_shaping import centered_rank_fitness_shaping_fn
 
 
@@ -403,3 +404,30 @@ def test_differential_evolution_dithering_scan(key):
 
     assert fitness_log.shape == (4,)
     assert jnp.all(jnp.isfinite(fitness_log))
+
+
+def test_samr_ga_preserves_best_member_and_applies_std_best_limit(key):
+    """SAMR_GA should keep slot 0 unmutated and floor its std at std_best_limit."""
+    algo = SAMR_GA(population_size=8, solution=jnp.zeros(4))
+    params = algo.default_params.replace(std_best_limit=0.05)
+
+    pop_init = jax.random.normal(key, (8, 4))
+    fit_init = jnp.sum(pop_init**2, axis=-1)
+    best_idx = int(jnp.argmin(fit_init))
+    best_x = pop_init[best_idx]
+
+    state = algo.init(key, pop_init, fit_init, params)
+    # Collapse the best member's std below std_best_limit
+    state = state.replace(std=state.std.at[best_idx].set(1e-6))
+
+    pop_next, state_next = algo.ask(key, state, params)
+
+    assert jnp.allclose(pop_next[0], best_x)
+    assert jnp.isclose(state_next.std[0], params.std_best_limit)
+    assert not jnp.allclose(pop_next[1:], pop_next[0])
+
+    # When best member's std already exceeds std_best_limit, it is kept unchanged
+    state_large = state.replace(std=state.std.at[best_idx].set(0.5))
+    pop_next2, state_next2 = algo.ask(key, state_large, params)
+    assert jnp.allclose(pop_next2[0], best_x)
+    assert jnp.isclose(state_next2.std[0], 0.5)
