@@ -75,10 +75,11 @@ class PSO(PopulationBasedAlgorithm):
 
     @property
     def _default_params(self) -> Params:
+        # Clerc-Kennedy constriction defaults (order-1 and Poli 2009 order-2 stable)
         return Params(
-            inertia_coeff=0.75,
-            cognitive_coeff=1.5,
-            social_coeff=2.0,
+            inertia_coeff=0.729844,
+            cognitive_coeff=1.49618,
+            social_coeff=1.49618,
         )
 
     def _init(self, key: jax.Array, params: Params) -> State:

@@ -431,3 +431,35 @@ def test_samr_ga_preserves_best_member_and_applies_std_best_limit(key):
     pop_next2, state_next2 = algo.ask(key, state_large, params)
     assert jnp.allclose(pop_next2[0], best_x)
     assert jnp.isclose(state_next2.std[0], 0.5)
+
+
+def test_pso_default_params_are_order1_and_order2_stable():
+    """PSO defaults must satisfy order-1 and Poli (2009) order-2 stability."""
+    params = PSO(population_size=8, solution=jnp.zeros(2)).default_params
+    w = params.inertia_coeff
+    c1 = params.cognitive_coeff
+    c2 = params.social_coeff
+    c = c1 + c2
+    mu = c / 2.0
+    var = (c1**2 + c2**2) / 12.0
+    abar = 1.0 + w - mu
+
+    # Order-1 (mean) stability
+    assert abs(w) < 1.0
+    assert 0.0 < c < 4.0 * (1.0 + w)
+    M1 = jnp.array([[abar, -w], [1.0, 0.0]])
+    assert float(jnp.max(jnp.abs(jnp.linalg.eigvals(M1)))) < 1.0
+
+    # Order-2 (Poli 2009 variance) stability
+    margin = (
+        (1.0 - w**2) * c - (1.0 - w) * (c**2) / 4.0 - (1.0 + w) * (c1**2 + c2**2) / 12.0
+    )
+    assert margin > 0.0
+    M2 = jnp.array(
+        [
+            [abar**2 + var, w**2, -2.0 * w * abar],
+            [1.0, 0.0, 0.0],
+            [abar, 0.0, -w],
+        ]
+    )
+    assert float(jnp.max(jnp.abs(jnp.linalg.eigvals(M2)))) < 1.0

@@ -28,6 +28,9 @@
 - Fixed `SAMR_GA._ask` to preserve the best member unmutated (1-elitism) and
   apply `params.std_best_limit` as the lower bound on the best member's
   standard deviation.
+- Updated `PSO` default coefficients from `(w=0.75, c1=1.5, c2=2.0)` to
+  Clerc-Kennedy defaults `(w=0.729844, c1=1.49618, c2=1.49618)` to satisfy
+  Poli (2009) order-2 variance stability.
 - Preserved parameter order and scalar leaves in structured populations for
   `SV_Open_ES` and `SV_CMA_ES` (#116).
 - Applied configured exploration standard-deviation schedules in `SV_Open_ES`
