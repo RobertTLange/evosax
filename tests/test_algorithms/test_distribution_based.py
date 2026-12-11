@@ -8,6 +8,7 @@ from evosax.algorithms.distribution_based import (
     Open_ES,
     SV_Open_ES,
     distribution_based_algorithms,
+    xNES,
 )
 
 
@@ -356,3 +357,33 @@ def test_sv_open_es_runs_with_adamw_optimizer(key, population_size, bbob_problem
 
     assert jnp.all(jnp.isfinite(state.mean))
     assert jnp.all(jnp.isfinite(metrics["best_fitness"]))
+
+
+def test_xnes_updates_shape_matrix_with_expm_and_preserves_det(key):
+    """xNES should initialize B=I, sample with B.T, and update B via expm."""
+    algo = xNES(population_size=16, solution=jnp.zeros(3))
+    params = algo.default_params.replace(std_init=jnp.asarray(2.0))
+    state = algo.init(key, jnp.ones(3), params)
+
+    assert jnp.allclose(state.B, jnp.eye(3))
+    assert jnp.isclose(jnp.linalg.det(state.B), 1.0)
+
+    # Asymmetric B checks that _ask uses z @ B.T (matching B @ expm and grad_mean)
+    B_asym = jnp.array([[1.0, 2.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]])
+    ask_state = state.replace(mean=jnp.zeros(3), std=jnp.asarray(1.0), B=B_asym)
+    pop_asym, ask_state = algo.ask(key, ask_state, params)
+    assert jnp.allclose(pop_asym, ask_state.z @ B_asym.T)
+
+    # Rotated quadratic must induce off-diagonal entries while preserving det(B) == 1
+    Q = jnp.array([[10.0, 8.0, 0.0], [8.0, 10.0, 0.0], [0.0, 0.0, 1.0]])
+    for _ in range(10):
+        key, key_ask, key_tell = jax.random.split(key, 3)
+        population, state = algo.ask(key_ask, state, params)
+        fitness = jnp.einsum("ni,ij,nj->n", population, Q, population)
+        state, _ = algo.tell(key_tell, population, fitness, state, params)
+
+    off_diag = state.B - jnp.diag(jnp.diag(state.B))
+    assert jnp.max(jnp.abs(off_diag)) > 1e-3
+    assert jnp.isclose(jnp.linalg.det(state.B), 1.0, atol=1e-5)
+    eigvals = jnp.linalg.eigvalsh(state.B @ state.B.T)
+    assert jnp.all(eigvals > 0.0)

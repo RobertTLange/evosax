@@ -17,6 +17,9 @@
   `LES` and `LGA`.
 - Added the missing `__init__.py` files to the `evosax.problems.bbob`,
   `evosax.problems.rl` and `evosax.problems.vision` subpackages.
+- Fixed `xNES` to initialize `B = I`, sample with `z @ B.T`, and update `B`
+  with the matrix exponential `B @ expm(0.5 * lr_B * grad_B)` so off-diagonal
+  correlations are learned and `det(B) = 1` is preserved.
 - Preserved parameter order and scalar leaves in structured populations for
   `SV_Open_ES` and `SV_CMA_ES` (#116).
 - Applied configured exploration standard-deviation schedules in `SV_Open_ES`

@@ -43,7 +43,7 @@ class Params(BaseParams):
 class xNES(DistributionBasedAlgorithm):
     """Exponential Natural Evolution Strategy (xNES).
 
-    Samples the population as `mean + std * z @ B` with standard normal `z`. The
+    Samples the population as `mean + std * z @ B.T` with standard normal `z`. The
     mean is updated with an Optax optimizer; the step size `std` and the matrix
     `B` are updated multiplicatively.
 
@@ -99,7 +99,7 @@ class xNES(DistributionBasedAlgorithm):
             mean=jnp.full((self.num_dims,), jnp.nan),
             std=params.std_init,
             opt_state=self.optimizer.init(jnp.zeros(self.num_dims)),
-            B=params.std_init * jnp.eye(self.num_dims),
+            B=jnp.eye(self.num_dims),
             lr_std=params.lr_std_init,
             z=jnp.zeros((self.population_size, self.num_dims)),
             best_solution=jnp.full((self.num_dims,), jnp.nan),
@@ -115,7 +115,7 @@ class xNES(DistributionBasedAlgorithm):
         params: Params,
     ) -> tuple[Population, State]:
         z = jax.random.normal(key, (self.population_size, self.num_dims))
-        population = state.mean + state.std * z @ state.B
+        population = state.mean + state.std * z @ state.B.T
         return population, state.replace(z=z)
 
     def _tell(
@@ -148,7 +148,7 @@ class xNES(DistributionBasedAlgorithm):
 
         # Update B
         grad_B = grad_M - grad_std * jnp.eye(self.num_dims)
-        B = state.B * jnp.exp(0.5 * params.lr_B * grad_B)
+        B = state.B @ jax.scipy.linalg.expm(0.5 * params.lr_B * grad_B)
 
         return state.replace(mean=mean, std=std, opt_state=opt_state, B=B)
 
