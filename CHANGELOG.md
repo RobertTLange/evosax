@@ -31,14 +31,16 @@
 - Updated `PSO` default coefficients from `(w=0.75, c1=1.5, c2=2.0)` to
   Clerc-Kennedy defaults `(w=0.729844, c1=1.49618, c2=1.49618)` to satisfy
   Poli (2009) order-2 variance stability.
+- Constrained `mujoco<4` and `mujoco-mjx<4` in the `examples` extra to preserve
+  compatibility with `brax 0.14.2`.
 - Preserved parameter order and scalar leaves in structured populations for
-  `SV_Open_ES` and `SV_CMA_ES` (#116).
+  `SV_Open_ES` and `SV_CMA_ES` (#116). Thanks to @AHMETHAKANBEZIR1 for the fix
+  and regression tests.
 - Applied configured exploration standard-deviation schedules in `SV_Open_ES`
-  (#117).
+  (#117). Thanks to @AHMETHAKANBEZIR1 for the fix and regression tests.
 - Normalized constant fitness slices independently in mixed batches, preventing
-  NaNs alongside varying slices (#118).
-
-Thanks to @AHMETHAKANBEZIR1 for the fixes and regression tests.
+  NaNs alongside varying slices (#118). Thanks to @AHMETHAKANBEZIR1 for the fix
+  and regression tests.
 
 ## [v0.3.2] - [10/2026]
 
