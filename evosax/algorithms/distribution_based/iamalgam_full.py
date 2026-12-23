@@ -281,7 +281,7 @@ class iAMaLGaM_Full(DistributionBasedAlgorithm):
         solution_avg_imp = jnp.dot(improvement_mask, elites) / jnp.sum(improvement_mask)
 
         # Compute SDR
-        L = jax.scipy.linalg.cholesky(C)
+        L = jax.scipy.linalg.cholesky(C, lower=True)
         conditioned_diff = jnp.linalg.inv(L) @ (solution_avg_imp - mean)
         sdr = jnp.max(jnp.abs(conditioned_diff))
         return sdr
