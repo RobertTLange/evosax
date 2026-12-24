@@ -461,3 +461,26 @@ def test_iamalgam_univariate_sdr_matches_full_and_is_scale_invariant():
         imp_mask, mean + k * (elites - mean), (k**2) * c_diag, mean
     )
     assert jnp.isclose(sdr_scaled, sdr_uni)
+
+
+def test_iamalgam_full_sdr_whitens_with_lower_cholesky_factor():
+    """iAMaLGaM_Full SDR must express the offset in units of L, where C = L L^T."""
+    full = iAMaLGaM_Full(population_size=8, solution=jnp.zeros(2))
+
+    L = jnp.array([[1.0, 0.0], [3.0, 1.0]])
+    C = L @ L.T  # correlated covariance, so the lower and upper factors differ
+    mean = jnp.array([1.0, 2.0])
+    offset = L @ jnp.array([2.0, 1.0])  # two and one standard deviations
+
+    imp_mask = jnp.array([True, True, False, False])
+    elites = jnp.stack([mean + offset, mean + offset, mean, mean])
+
+    sdr = full.standard_deviation_ratio(imp_mask, elites, C, mean)
+    assert jnp.isclose(sdr, 2.0)
+
+    # Affine invariance: transforming offsets by A and C by A C A^T preserves SDR
+    A = jnp.array([[2.0, 0.0], [-1.0, 0.5]])
+    sdr_transformed = full.standard_deviation_ratio(
+        imp_mask, mean + (elites - mean) @ A.T, A @ C @ A.T, mean
+    )
+    assert jnp.isclose(sdr_transformed, sdr)
