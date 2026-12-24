@@ -41,6 +41,9 @@
 - Normalized constant fitness slices independently in mixed batches, preventing
   NaNs alongside varying slices (#118). Thanks to @AHMETHAKANBEZIR1 for the fix
   and regression tests.
+- Fixed `iAMaLGaM_Full.standard_deviation_ratio` to use the lower Cholesky
+  factor (`lower=True`) when whitening correlated covariances (#120). Thanks to
+  @Egbertjing for the fix and regression test.
 
 ## [v0.3.2] - [10/2026]
 
