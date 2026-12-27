@@ -196,3 +196,29 @@ def test_weights_fitness_shaping_ranks_nan_worst():
     result = weights_fitness_shaping_fn(None, fitness, None, ThreeWeightsParams())
 
     assert jnp.array_equal(result, jnp.zeros(3))
+
+
+def test_normalize_preserves_differences_after_fitness_offset():
+    """Adding a common cost must not turn distinct scores into a tie."""
+    scores = jnp.array([0.0, 1.0, 2.0])
+    offsets = jnp.array([0.0, 1_000_000.0, -1_000_000.0])
+    batch = scores + offsets[:, None]
+    expected = jnp.broadcast_to(jnp.array([-1.0, 0.0, 1.0]), batch.shape)
+
+    def shape_fitness(values):
+        return normalize_fitness_shaping_fn(None, values, None, None)
+
+    assert jnp.allclose(shape_fitness(batch), expected)
+    assert jnp.allclose(jax.jit(shape_fitness)(batch), expected)
+
+
+def test_normalize_constant_slice_has_finite_zero_gradient():
+    """The unused linear branch should not divide by zero during autodiff."""
+    values = jnp.array([[3.0, 3.0, 3.0], [1.0, 2.0, 3.0]])
+
+    def loss(x):
+        return normalize(x, axis=-1)[:, 1].sum()
+
+    gradient = jax.jit(jax.grad(loss))(values)
+    assert jnp.allclose(gradient[0], jnp.zeros(3))
+    assert jnp.allclose(gradient[1], jnp.array([-0.5, 1.0, -0.5]))

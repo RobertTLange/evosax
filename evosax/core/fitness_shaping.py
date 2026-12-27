@@ -48,10 +48,14 @@ def normalize(
     a_min = jnp.nanmin(a, axis=axis, keepdims=True)
     a_max = jnp.nanmax(a, axis=axis, keepdims=True)
 
+    # A common offset can make distinct scores relatively close. Only a
+    # truly constant slice has no range. Keep both branches finite for grad.
+    constant = a_max == a_min
+    span = jnp.where(constant, 1, a_max - a_min)
     return jnp.where(
-        jnp.isclose(a_max, a_min),
-        jnp.ones_like(a) * (minval + maxval) / 2,
-        minval + (maxval - minval) * (a - a_min) / (a_max - a_min),
+        constant,
+        (minval + maxval) / 2,
+        minval + (maxval - minval) * (a - a_min) / span,
     )
 
 
