@@ -6,13 +6,14 @@ Instabilities have been observed with larger population sizes.
 """
 
 from collections.abc import Callable
+from functools import partial
 
 import jax
 import jax.numpy as jnp
 from flax import struct
 
 from evosax.core.fitness_shaping import weights_fitness_shaping_fn
-from evosax.types import Fitness, Population, Solution
+from evosax.types import Fitness, Metrics, Population, Solution
 
 from .base import State as BaseState, metrics_fn
 from .cma_es import CMA_ES, Params as BaseParams
@@ -128,14 +129,42 @@ class Rm_ES(CMA_ES):
     ) -> tuple[Population, State]:
         key_z, key_r = jax.random.split(key)
         z = jax.random.normal(key_z, (self.population_size, self.num_dims))
-        r = jax.random.normal(key_r, (self.m,))
+        r = jax.random.normal(key_r, (self.population_size, self.m))
 
         # Compute std
         a = jnp.power(jnp.sqrt(1 - params.c_1), jnp.arange(self.m + 1)[::-1])
-        perturbation = a[0] * z + jnp.sqrt(params.c_1) * jnp.dot(a[1:] * r, state.P)
+        perturbation = a[0] * z + jnp.sqrt(params.c_1) * jnp.dot(r * a[1:], state.P)
 
         x = state.mean + state.std * perturbation
         return x, state
+
+    @partial(jax.jit, static_argnames=("self",))
+    def tell(  # type: ignore[override]
+        self,
+        key: jax.Array,
+        population: Population,
+        fitness: Fitness,
+        state: State,
+        params: Params,
+    ) -> tuple[State, Metrics]:
+        """Update the algorithm state with the fitness of a population.
+
+        Args:
+            key: PRNG key.
+            population: Population returned by `ask`.
+            fitness: Fitness of each population member, shape
+                `(population_size,)`. Lower is better. NaN values mark failed
+                evaluations and never become the best solution.
+            state: Algorithm state returned by `ask`.
+            params: Algorithm hyperparameters.
+
+        Returns:
+            A tuple `(state, metrics)` with the updated state and the output of
+            `metrics_fn`.
+        """
+        # The success rule compares raw fitness, shaped fitness only has the weights
+        state = self.update_cumulative_rank_rate(fitness, state, params)
+        return super().tell(key, population, fitness, state, params)
 
     def _tell(  # type: ignore[override]
         self,
@@ -145,30 +174,13 @@ class Rm_ES(CMA_ES):
         state: State,
         params: Params,
     ) -> State:
-        # Sort
-        fitness_elites_sorted = jnp.sort(fitness)[: self.num_elites]
-
         # Update mean
         mean, y_k, y_w = self.update_mean(
             population, fitness, state.mean, state.std, params
         )
 
-        # Rank-based Success Rule (RSR)
-        F = jnp.concatenate([state.fitness_elites_sorted, fitness_elites_sorted])
-        ranks = jax.scipy.stats.rankdata(F, axis=-1) - 1.0
-        q = (
-            jnp.dot(
-                params.weights[: self.num_elites],
-                ranks[: self.num_elites] - ranks[self.num_elites :],
-            )
-            / self.num_elites
-        )
-        cumulative_rank_rate = (
-            1 - params.c_std
-        ) * state.cumulative_rank_rate + params.c_std * (q - params.q_star)
-
         # Update std
-        std = self.update_std(state.std, cumulative_rank_rate, params)
+        std = self.update_std(state.std, state.cumulative_rank_rate, params)
 
         # Update evolution path
         p_c = self.update_p_c(state.p_c, True, y_w, params)
@@ -205,9 +217,41 @@ class Rm_ES(CMA_ES):
             mean=mean,
             std=std,
             p_c=p_c,
-            cumulative_rank_rate=cumulative_rank_rate,
             P=P,
             t=t,
+        )
+
+    def update_cumulative_rank_rate(
+        self, fitness: Fitness, state: State, params: Params
+    ) -> State:
+        """Apply the rank-based success rule (RSR).
+
+        Args:
+            fitness: Raw fitness of the population, shape `(population_size,)`.
+            state: Current algorithm state.
+            params: Algorithm hyperparameters.
+
+        Returns:
+            The state with the updated cumulative rank rate and elite fitness.
+        """
+        fitness = jnp.where(jnp.isnan(fitness), jnp.inf, fitness)
+        fitness_elites_sorted = jnp.sort(fitness)[: self.num_elites]
+
+        F = jnp.concatenate([state.fitness_elites_sorted, fitness_elites_sorted])
+        ranks = jax.scipy.stats.rankdata(F, axis=-1) - 1.0
+        q = (
+            jnp.dot(
+                params.weights[: self.num_elites],
+                ranks[: self.num_elites] - ranks[self.num_elites :],
+            )
+            / self.num_elites
+        )
+        cumulative_rank_rate = (
+            1 - params.c_std
+        ) * state.cumulative_rank_rate + params.c_std * (q - params.q_star)
+
+        return state.replace(
+            cumulative_rank_rate=cumulative_rank_rate,
             fitness_elites_sorted=fitness_elites_sorted,
         )
 
