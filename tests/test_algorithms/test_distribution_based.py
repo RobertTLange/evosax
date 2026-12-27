@@ -8,6 +8,7 @@ from evosax.algorithms.distribution_based import (
     LM_MA_ES,
     MA_ES,
     Open_ES,
+    Rm_ES,
     SV_Open_ES,
     distribution_based_algorithms,
     iAMaLGaM_Full,
@@ -484,3 +485,36 @@ def test_iamalgam_full_sdr_whitens_with_lower_cholesky_factor():
         imp_mask, mean + (elites - mean) @ A.T, A @ C @ A.T, mean
     )
     assert jnp.isclose(sdr_transformed, sdr)
+
+
+def test_rm_es_success_rule_uses_raw_fitness(key):
+    """Rm_ES step size must depend on whether the elite fitness improves."""
+    algo = Rm_ES(population_size=8, solution=jnp.zeros(4))
+    params = algo.default_params
+    state = algo.init(key, jnp.zeros(4), params)
+    population = jax.random.normal(key, (8, 4))
+    fitness = jnp.arange(8.0)
+
+    state, _ = algo.tell(key, population, fitness, state, params)
+    state_better, _ = algo.tell(key, population, fitness - 10.0, state, params)
+    state_worse, _ = algo.tell(key, population, fitness + 10.0, state, params)
+
+    # Every elite rank changes by num_elites, so q = 1 and q = -1
+    decayed = (1 - params.c_std) * state.cumulative_rank_rate
+    rate_better = decayed + params.c_std * (1.0 - params.q_star)
+    rate_worse = decayed + params.c_std * (-1.0 - params.q_star)
+    assert jnp.isclose(state_better.std, state.std * jnp.exp(rate_better))
+    assert jnp.isclose(state_worse.std, state.std * jnp.exp(rate_worse))
+
+
+def test_rm_es_samples_along_evolution_path(key):
+    """Rm_ES population covariance must be (1 - c_1) * I + c_1 * p p^T."""
+    algo = Rm_ES(population_size=50_000, solution=jnp.zeros(3))
+    params = algo.default_params
+    state = algo.init(key, jnp.zeros(3), params)
+    p = jnp.array([4.0, -2.0, 0.0])
+    state = state.replace(P=p[None, :])
+
+    population, _ = algo.ask(key, state, params)
+    expected = (1 - params.c_1) * jnp.eye(3) + params.c_1 * jnp.outer(p, p)
+    assert jnp.allclose(jnp.cov(population.T), expected, atol=0.05)
