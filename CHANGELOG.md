@@ -44,6 +44,12 @@
 - Fixed `iAMaLGaM_Full.standard_deviation_ratio` to use the lower Cholesky
   factor (`lower=True`) when whitening correlated covariances (#120). Thanks to
   @Egbertjing for the fix and regression test.
+- Kept `normalize` invariant to common fitness offsets and avoided NaN gradients
+  on constant slices (#121). Thanks to @Sivadheeraj5356 for the fix and
+  regression tests.
+- Fixed `Rm_ES` to adapt `std` from raw fitness in the rank-based success rule
+  and sample evolution-path coefficients per population member (#122). Thanks to
+  @Egbertjing for the fix and regression tests.
 
 ## [v0.3.2] - [10/2026]
 
