@@ -3,6 +3,7 @@
 import jax
 import jax.numpy as jnp
 import optax
+import pytest
 from evosax.algorithms.distribution_based import (
     ASEBO,
     LM_MA_ES,
@@ -439,6 +440,43 @@ def test_lm_ma_es_update_M_uses_fitness_ranked_weights(key):
         jnp.sqrt(params.mu_eff * params.c_c * (2 - params.c_c))[:, None] * z_w_expected
     )
     assert jnp.allclose(s_rev.M, M_expected, atol=1e-6)
+
+
+@pytest.mark.parametrize(
+    ("num_dims", "population_size"),
+    [(2, 6), (3, 7), (10, 21), (10, 64)],
+)
+def test_lm_ma_es_stays_finite_for_large_population(key, num_dims, population_size):
+    """LM_MA_ES must not produce NaNs if population_size > 2 * num_dims."""
+    algo = LM_MA_ES(population_size=population_size, solution=jnp.zeros(num_dims))
+    params = algo.default_params
+    mean_init = jnp.full(num_dims, 3.0)
+    state = algo.init(key, mean_init, params)
+
+    def step(state, key):
+        key_ask, key_tell = jax.random.split(key)
+        population, state = algo.ask(key_ask, state, params)
+        fitness = jnp.sum(population**2, axis=-1)
+        state, _ = algo.tell(key_tell, population, fitness, state, params)
+        return state, None
+
+    state, _ = jax.lax.scan(step, state, jax.random.split(key, 100))
+
+    assert jnp.all(jnp.isfinite(state.M))
+    assert jnp.all(jnp.isfinite(state.mean))
+    assert jnp.sum(state.mean**2) < 1e-2 * jnp.sum(mean_init**2)
+
+
+def test_lm_ma_es_caps_direction_learning_rates():
+    """The cap on c_c must only change learning rates above 2."""
+    # population_size <= 2 * num_dims: learning rates from the paper
+    params = LM_MA_ES(population_size=20, solution=jnp.zeros(10)).default_params
+    c_c_paper = 20 / 4.0 ** jnp.arange(params.c_c.shape[0]) / 10
+    assert jnp.allclose(params.c_c, c_c_paper)
+
+    # population_size > 2 * num_dims: only the first learning rate is capped
+    params = LM_MA_ES(population_size=64, solution=jnp.zeros(10)).default_params
+    assert jnp.allclose(params.c_c[:3], jnp.array([2.0, 1.6, 0.4]))
 
 
 def test_iamalgam_univariate_sdr_matches_full_and_is_scale_invariant():
