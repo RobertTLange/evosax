@@ -52,7 +52,9 @@ class LM_MA_ES(MA_ES):
     Note:
         The original paper recommends a population size of
         `4 + 3 * jnp.log(num_dims)`. Instabilities have been observed with larger
-        population sizes.
+        population sizes. The learning rates `c_c` of the direction vectors are
+        capped at 2, which only has an effect if
+        `population_size > 2 * num_dims`.
 
     References:
         - [Loshchilov et al. (2017)](https://arxiv.org/abs/1705.06693)
@@ -81,6 +83,9 @@ class LM_MA_ES(MA_ES):
         # Override or add LM-MA-ES specific parameters
         c_d = 1 / jnp.power(1.5, jnp.arange(self.m)) / self.num_dims
         c_c = self.population_size / jnp.power(4.0, jnp.arange(self.m)) / self.num_dims
+        # Above 2, sqrt(c_c * (2 - c_c)) in update_M is NaN. At 2 it is 0, so the
+        # direction vector stays at its initial value of 0 and is not used.
+        c_c = jnp.minimum(c_c, 2.0)
 
         # Set c_1 and c_mu to 0 as they're not used in LM-MA-ES
         return Params(
