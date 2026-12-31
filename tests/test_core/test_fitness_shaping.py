@@ -109,6 +109,23 @@ def test_standardize_fitness_shaping_fn():
     assert not jnp.isnan(result[0])
 
 
+@pytest.mark.parametrize(
+    "dtype,offset", [(jnp.float16, 1024), (jnp.bfloat16, 128), (jnp.float32, 10_000)]
+)
+def test_standardize_preserves_small_spreads_with_large_offsets(dtype, offset):
+    """Two distinct scores have opposite unit deviations even with a large offset."""
+    scores = jnp.array([[0, 1, jnp.nan], [-1, 1, jnp.nan], [0, 0, 0]], dtype=dtype)
+    batch = scores + jnp.array([offset, -offset, offset], dtype=dtype)[:, None]
+    expected = jnp.array([[-1, 1, jnp.nan], [-1, 1, jnp.nan], [0, 0, 0]], dtype=dtype)
+
+    def shape_fitness(values):
+        return standardize_fitness_shaping_fn(None, values, None, None)
+
+    for result in (shape_fitness(batch), jax.jit(shape_fitness)(batch)):
+        assert result.dtype == dtype
+        assert jnp.allclose(result, expected, equal_nan=True)
+
+
 def test_normalize_fitness_shaping_fn():
     """Test the normalize fitness shaping function."""
     population = jnp.array([[1.0, 2.0], [3.0, 4.0]])

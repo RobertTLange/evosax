@@ -100,7 +100,15 @@ def standardize_fitness_shaping_fn(
 
     NaN values are excluded from the mean and variance.
     """
-    return jax.nn.standardize(fitness, axis=-1, epsilon=1e-8, where=~jnp.isnan(fitness))
+    # Remove the common offset before the second-moment subtraction in
+    # standardize. Recentring there also corrects rounding in this first mean.
+    valid = ~jnp.isnan(fitness)
+    mean = jnp.mean(fitness, axis=-1, keepdims=True, where=valid)
+    # Keep the variance and epsilon representable for half-precision scores.
+    centered = fitness.astype(jnp.promote_types(mean.dtype, jnp.float32)) - mean
+    return jax.nn.standardize(centered, axis=-1, epsilon=1e-8, where=valid).astype(
+        mean.dtype
+    )
 
 
 def normalize_fitness_shaping_fn(
