@@ -95,6 +95,10 @@ class DifferentialEvolution(PopulationBasedAlgorithm):
         )
         return state
 
+    def _postprocess_fitness(self, raw_fitness: Fitness, fitness: Fitness) -> Fitness:
+        """Keep failed evaluations out of elitist selection and comparisons."""
+        return jnp.where(jnp.isnan(raw_fitness), jnp.inf, fitness)
+
     def _ask(
         self,
         key: jax.Array,

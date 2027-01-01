@@ -463,3 +463,45 @@ def test_pso_default_params_are_order1_and_order2_stable():
         ]
     )
     assert float(jnp.max(jnp.abs(jnp.linalg.eigvals(M2)))) < 1.0
+
+
+def test_differential_evolution_nan_fitness_excluded_from_elitism_and_recovers(key):
+    """Failed NaN evaluations must not become the DE base vector or freeze a slot."""
+    algo = DifferentialEvolution(population_size=6, solution=jnp.zeros(2))
+    params = algo.default_params.replace(
+        elitism=True,
+        crossover_rate=1.0,
+        differential_weight=0.0,
+    )
+
+    # Member 0 has the lowest raw objective value, but its evaluation failed (NaN).
+    # Member 1 is the best valid member.
+    pop_init = jnp.array(
+        [
+            [0.0, 0.0],
+            [1.0, 1.0],
+            [2.0, 2.0],
+            [3.0, 3.0],
+            [4.0, 4.0],
+            [5.0, 5.0],
+        ]
+    )
+    fit_init = jnp.array([jnp.nan, 2.0, 8.0, 18.0, 32.0, 50.0])
+
+    key_init, key_ask, key_tell = jax.random.split(key, 3)
+    state = algo.init(key_init, pop_init, fit_init, params)
+    assert not jnp.any(jnp.isnan(state.fitness))
+    assert jnp.isposinf(state.fitness[0])
+
+    candidates, state = algo.ask(key_ask, state, params)
+    assert jnp.allclose(candidates, jnp.broadcast_to(pop_init[1], pop_init.shape))
+
+    # Slot 0 must recover when evaluated with finite fitness, while a later NaN
+    # candidate for slot 2 must not overwrite its valid parent.
+    next_fit = jnp.array([1.5, 2.5, jnp.nan, 17.0, 31.0, 49.0])
+    next_state, metrics = algo.tell(key_tell, candidates, next_fit, state, params)
+
+    assert jnp.isclose(next_state.best_fitness, 1.5)
+    assert jnp.isclose(next_state.fitness[0], 1.5)
+    assert jnp.isclose(next_state.fitness[2], 8.0)
+    assert jnp.isnan(metrics["best_fitness_in_generation"])
