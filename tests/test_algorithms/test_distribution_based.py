@@ -5,6 +5,7 @@ import jax.numpy as jnp
 import optax
 from evosax.algorithms.distribution_based import (
     ASEBO,
+    CR_FM_NES,
     LM_MA_ES,
     MA_ES,
     Open_ES,
@@ -518,3 +519,43 @@ def test_rm_es_samples_along_evolution_path(key):
     population, _ = algo.ask(key, state, params)
     expected = (1 - params.c_1) * jnp.eye(3) + params.c_1 * jnp.outer(p, p)
     assert jnp.allclose(jnp.cov(population.T), expected, atol=0.05)
+
+
+def test_cr_fm_nes_c1_is_non_negative_in_low_dimensions():
+    """CR_FM_NES rank-one learning rate c1 must be non-negative for all dims."""
+    for num_dims in range(1, 8):
+        algo = CR_FM_NES(population_size=10, solution=jnp.zeros(num_dims))
+        params = algo.default_params
+        assert params.c1 >= 0.0
+        if num_dims <= 5:
+            assert jnp.isclose(params.c1, 0.0)
+        else:
+            assert params.c1 > 0.0
+
+
+def test_cr_fm_nes_low_dim_rank_one_update_does_not_invert_evolution_path(key):
+    """Low-dimensional CR_FM_NES must not apply a negative c1 weight to p_c."""
+    algo = CR_FM_NES(population_size=10, solution=jnp.zeros(2))
+    params = algo.default_params
+    state = algo.init(key, jnp.zeros(2), params)
+
+    # Symmetric v=(1, 1) and zero population steps leave p_c=(1-c_c, 0) as the
+    # sole anisotropic vector in exY, isolating the rank-one update along e_0.
+    state = state.replace(v=jnp.array([1.0, 1.0]), p_c=jnp.array([1.0, 0.0]))
+    population = jnp.zeros((algo.population_size, 2))
+    fitness = jnp.arange(algo.population_size, dtype=jnp.float32)
+
+    next_state, _ = algo.tell(key, population, fitness, state, params)
+    assert jnp.allclose(next_state.v[0], next_state.v[1])
+    assert jnp.allclose(next_state.D[0], next_state.D[1])
+
+    # A negative c1 would tilt v away from p_c and shrink D[0] relative to D[1].
+    inverted_state, _ = algo.tell(
+        key,
+        population,
+        fitness,
+        state,
+        params.replace(c1=jnp.asarray(-0.05)),
+    )
+    assert inverted_state.v[0] < inverted_state.v[1]
+    assert inverted_state.D[0] < inverted_state.D[1]

@@ -41,7 +41,7 @@ class Params(BaseParams):
     mu_eff: jax.Array
     c_std: float
     c_c: float
-    c1: float
+    c1: float | jax.Array
     chi_n: float
     h_inv: float
     alpha_dist: jax.Array
@@ -164,7 +164,7 @@ class CR_FM_NES(DistributionBasedAlgorithm):
             (0.025 * self.population_size + 0.75 * self.num_dims + 10.0)
             / (self.num_dims + 4.0)
         )
-        c1 = c1_cma * (self.num_dims - 5) / 6
+        c1 = c1_cma * jnp.maximum(0.0, (self.num_dims - 5) / 6)
         lr_B = jnp.tanh(
             (jnp.minimum(0.02 * self.population_size, 3 * jnp.log(self.num_dims)) + 5)
             / (0.23 * self.num_dims + 25)
