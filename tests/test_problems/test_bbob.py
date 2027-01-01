@@ -132,3 +132,43 @@ def test_meta_bbob_rotation_matrix():
 
     # Check determinant is 1 (proper rotation)
     assert jnp.allclose(jnp.linalg.det(rotation), 1.0, atol=1e-5)
+
+
+def test_meta_bbob_rotation_isolates_active_dimensions():
+    """Rotation matrices in MetaBBOBProblem must not mix inactive dimensions."""
+    for fn_name in ["ellipsoidal_rotated", "discus", "weierstrass", "gallagher_101_me"]:
+        # min_num_dims=3, max_num_dims=4 always samples num_dims=3 inside 4D vectors.
+        meta_problem = MetaBBOBProblem(
+            fn_names=[fn_name],
+            min_num_dims=3,
+            max_num_dims=4,
+            noise_config={
+                "noise_model_names": "noiseless",
+                "use_stabilization": True,
+            },
+        )
+        params = meta_problem.sample_params(jax.random.key(0))
+        assert params.num_dims == 3
+        state = meta_problem.init(jax.random.key(0), params)
+
+        for rot in (params.R, params.Q):
+            assert jnp.allclose(rot.T @ rot, jnp.eye(4), atol=1e-5)
+            assert jnp.allclose(jnp.linalg.det(rot), 1.0, atol=1e-5)
+            assert jnp.allclose(rot[:3, 3:], 0.0, atol=1e-6)
+            assert jnp.allclose(rot[3:, :3], 0.0, atol=1e-6)
+            assert jnp.allclose(rot[3:, 3:], jnp.eye(1), atol=1e-6)
+
+        x_base = jnp.array([1.0, 2.0, -1.5, 0.0])
+        x_large_inactive = jnp.array([1.0, 2.0, -1.5, 100.0])
+        fitness, _, _ = meta_problem.eval(
+            jax.random.key(1), jnp.stack([x_base, x_large_inactive]), state, params
+        )
+        assert jnp.all(jnp.isfinite(fitness))
+        assert jnp.isclose(fitness[0], fitness[1], atol=1e-5)
+
+        if fn_name in ["ellipsoidal_rotated", "discus"]:
+            x_opt_active = params.x_opt.at[3:].set(0.0)
+            f_opt_eval, _, _ = meta_problem.eval(
+                jax.random.key(2), x_opt_active[None, :], state, params
+            )
+            assert jnp.isclose(f_opt_eval[0], params.f_opt, atol=1e-4)
