@@ -53,11 +53,15 @@ class FitnessFeaturizer:
     def featurize(
         self, x: jax.Array, fitness: jax.Array, state: FitnessFeaturesState
     ) -> tuple[jax.Array, FitnessFeaturesState]:
-        fitness = jax.lax.select(self.maximize, -1 * fitness, fitness)
+        raw_fitness = fitness
+        fitness = jax.lax.select(self.maximize, -1 * raw_fitness, raw_fitness)
+        best_fitness_min = jax.lax.select(
+            self.maximize, -1 * state.best_fitness, state.best_fitness
+        )
         fit_out = centered_rank(fitness).reshape(-1, 1)
 
         if self.improved_best:
-            fit_improve = ((fitness < state.best_fitness) * 1.0).reshape(-1, 1)
+            fit_improve = ((fitness < best_fitness_min) * 1.0).reshape(-1, 1)
             fit_out = jnp.concatenate([fit_out, fit_improve], axis=1)
 
         if self.z_score:
@@ -65,7 +69,7 @@ class FitnessFeaturizer:
             fit_out = jnp.concatenate([fit_out, fit_zs], axis=1)
 
         if self.norm_diff_best:
-            fit_best = get_norm_diff_best(fitness, state.best_fitness).reshape(-1, 1)
+            fit_best = get_norm_diff_best(fitness, best_fitness_min).reshape(-1, 1)
             fit_out = jnp.concatenate([fit_out, fit_best], axis=1)
 
         if self.norm_range:
@@ -88,12 +92,16 @@ class FitnessFeaturizer:
             fit_wnorm = l2_norm_sq(x).reshape(-1, 1)
             fit_out = jnp.concatenate([fit_out, fit_wnorm], axis=1)
 
-        best_fitness = update_best_fitness(fitness, state.best_fitness, self.maximize)
+        best_fitness = update_best_fitness(
+            raw_fitness, state.best_fitness, self.maximize
+        )
         return fit_out, FitnessFeaturesState(best_fitness=best_fitness)
 
     @functools.partial(jax.jit, static_argnames=("self",))
     def init(self) -> FitnessFeaturesState:
-        return FitnessFeaturesState(best_fitness=jnp.inf)
+        return FitnessFeaturesState(
+            best_fitness=jax.lax.select(self.maximize, -jnp.inf, jnp.inf)
+        )
 
     @property
     def num_features(self) -> int:
