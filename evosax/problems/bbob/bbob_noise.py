@@ -212,7 +212,7 @@ def cauchy_noise(
     key_1, key_2, key_3 = jax.random.split(key, 3)
     indicator = jax.random.uniform(key_1, shape=fn_val.shape) < noise_params.cauchy_p
     cauchy = jax.random.normal(key_2, shape=fn_val.shape) / (
-        jnp.abs(jax.random.uniform(key_3, shape=fn_val.shape)) + 1e-8
+        jnp.abs(jax.random.normal(key_3, shape=fn_val.shape)) + 1e-8
     )
     return fn_val + noise_params.cauchy_alpha * jnp.maximum(
         0.0, 1000.0 + indicator * cauchy
