@@ -15,7 +15,7 @@ from flax import struct
 from evosax.types import Fitness, Metrics, Population, Solution
 
 from ..problem import Problem, State as ProblemState
-from .bbob_fns import fn_names_short_dict
+from .bbob_fns import bbob_batch_fns, bbob_fns, fn_names_short_dict
 from .meta_bbob import MetaBBOBProblem
 
 
@@ -98,6 +98,15 @@ class BBOBProblem(Problem):
                 Q=jnp.eye(self._num_dims),
             )
 
+        # Direct single-function evaluator avoids MetaBBOBProblem's lax.switch
+        # and nested jit dispatch while keeping `_params` dynamic.
+        if fn_name in bbob_batch_fns:
+            self._eval_fn = bbob_batch_fns[fn_name]
+        else:
+            self._eval_fn = jax.vmap(
+                bbob_fns[fn_name], in_axes=(0, None, None, None, None)
+            )
+
         # Initialize meta-problem state
         self._state = self.meta_problem.init(key_state, self._params)
 
@@ -151,10 +160,21 @@ class BBOBProblem(Problem):
             `"fn_noise"` (function value after the noise model) and `"fn_pen"`
             (boundary penalty).
         """
-        fn_val, state, info = self.meta_problem.eval(
-            key, solutions, state, self._params
+        fn_val, fn_pen = self._eval_fn(
+            solutions,
+            self._params.x_opt,
+            self._params.R,
+            self._params.Q,
+            self._params.num_dims,
         )
-        return fn_val, state, info
+        fn_noise = self.meta_problem.noise_model.apply(
+            key, fn_val, self._params.noise_params
+        )
+        return (
+            fn_noise + fn_pen + self._params.f_opt,
+            State(counter=state.counter + 1),
+            {"fn_val": fn_val, "fn_noise": fn_noise, "fn_pen": fn_pen},
+        )
 
     @partial(jax.jit, static_argnames=("self",))
     def sample(self, key: jax.Array) -> Solution:
@@ -201,8 +221,7 @@ class BBOBProblem(Problem):
         grid = jnp.reshape(jnp.stack([X, Y], axis=-1), (-1, 2))
 
         # Evaluate the function at each point
-        keys = jax.random.split(key, grid.shape[0])
-        values, _, _ = self.eval(keys, grid, self._state)
+        values, _, _ = self.eval(key, grid, self._state)
         Z = values.reshape(X.shape)
 
         # Create figure and axes if not provided

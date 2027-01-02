@@ -12,23 +12,36 @@ import jax.numpy as jnp
 
 BBOBResult = tuple[jax.Array, jax.Array]
 
+_WEIERSTRASS_K_ORDER = 12
+_WEIERSTRASS_HALF_POW_K = jnp.power(0.5, jnp.arange(_WEIERSTRASS_K_ORDER))
+_WEIERSTRASS_THREE_POW_K = jnp.power(3.0, jnp.arange(_WEIERSTRASS_K_ORDER))
+_WEIERSTRASS_F0 = jnp.sum(
+    _WEIERSTRASS_HALF_POW_K * jnp.cos(jnp.pi * _WEIERSTRASS_THREE_POW_K)
+)
+_KATSUURA_TWO_POW_J = jnp.power(2.0, jnp.arange(1, 31))
+
+
+def _lambda_exp(max_num_dims: int, num_dims: int | jax.Array) -> jax.Array:
+    """Compute masked per-dimension exponent for Lambda^alpha ([1], p. 5)."""
+    mask = jnp.arange(max_num_dims) < num_dims
+    return (
+        jnp.where(num_dims > 1, 0.5 * jnp.arange(max_num_dims) / (num_dims - 1), 0.5)
+        * mask
+    )
+
 
 def lambda_alpha(
     alpha: float | jax.Array, max_num_dims: int, num_dims: int
 ) -> jax.Array:
     """Masked lambda alpha matrix ([1], p. 5)."""
-    mask = jnp.arange(max_num_dims) < num_dims
-
-    exp = (
-        jnp.where(num_dims > 1, 0.5 * jnp.arange(max_num_dims) / (num_dims - 1), 0.5)
-        * mask
-    )
-    return jnp.diag(jnp.power(alpha, exp))
+    return jnp.diag(jnp.power(alpha, _lambda_exp(max_num_dims, num_dims)))
 
 
 def transform_osz(element: float | jax.Array) -> jax.Array:
     """Oscillation transformation function ([1], p. 6)."""
-    x_hat = jnp.where(element == 0.0, 0.0, jnp.log(jnp.abs(element)))
+    nonzero = element != 0.0
+    safe_abs = jnp.where(nonzero, jnp.abs(element), 1.0)
+    x_hat = jnp.where(nonzero, jnp.log(safe_abs), 0.0)
     c_1 = jnp.where(element > 0.0, 10.0, 5.5)
     c_2 = jnp.where(element > 0.0, 7.9, 3.1)
     return jnp.sign(element) * jnp.exp(
@@ -41,23 +54,25 @@ def transform_asy(x: jax.Array, beta: float, num_dims: int) -> jax.Array:
     max_num_dims = x.shape[0]
     mask = jnp.arange(max_num_dims) < num_dims
 
+    pos = x > 0.0
+    safe_x = jnp.where(pos, x, 1.0)
     exp = (
         1
         + beta
         * jnp.where(num_dims > 1, jnp.arange(max_num_dims) / (num_dims - 1), 1.0)
-        * jnp.sqrt(x)
+        * jnp.sqrt(safe_x)
         * mask
     )
-    return jnp.where(x > 0.0, jnp.power(x, exp), x)
+    return jnp.where(pos, jnp.power(safe_x, exp), x)
 
 
-def f_pen(x: jax.Array, num_dims: int) -> jax.Array:
+def f_pen(x: jax.Array, num_dims: int | jax.Array) -> jax.Array:
     """Boundary penalty ([1], p. 5)."""
-    max_num_dims = x.shape[0]
+    max_num_dims = x.shape[-1]
     mask = jnp.arange(max_num_dims) < num_dims
 
-    out = jnp.abs(x) - 5.0
-    return jnp.sum(jnp.square(jnp.maximum(0.0, out * mask)))
+    out = jnp.maximum(0.0, (jnp.abs(x) - 5.0) * mask)
+    return jnp.sum(jnp.square(out), axis=-1)
 
 
 def sphere(
@@ -98,7 +113,7 @@ def rastrigin(
     mask = jnp.arange(max_num_dims) < num_dims
 
     z = transform_asy(transform_osz(x - x_opt), 0.2, num_dims)
-    z = jnp.matmul(lambda_alpha(10.0, max_num_dims, num_dims), z)
+    z = jnp.power(10.0, _lambda_exp(max_num_dims, num_dims)) * z
 
     out_1 = jnp.cos(2 * jnp.pi * z)
     out_2 = jnp.square(z)
@@ -117,10 +132,7 @@ def bueche_rastrigin(
 
     z = transform_osz(x - x_opt)
 
-    exp = (
-        jnp.where(num_dims > 1, 0.5 * jnp.arange(max_num_dims) / (num_dims - 1), 0.5)
-        * mask
-    )
+    exp = _lambda_exp(max_num_dims, num_dims)
     cond = (z > 0.0) & (jnp.arange(max_num_dims) % 2 == 1)
     s = jnp.where(cond, jnp.power(10, exp + 1), jnp.power(10, exp))
 
@@ -161,7 +173,7 @@ def attractive_sector(
     mask = jnp.arange(max_num_dims) < num_dims
 
     z = jnp.matmul(R, x - x_opt)
-    z = jnp.matmul(lambda_alpha(10.0, max_num_dims, num_dims), z)
+    z = jnp.power(10.0, _lambda_exp(max_num_dims, num_dims)) * z
     z = jnp.matmul(Q, z)
 
     s = jnp.where(z * x_opt > 0.0, 100.0, 1.0)
@@ -178,7 +190,7 @@ def step_ellipsoidal(
     mask = jnp.arange(max_num_dims) < num_dims
 
     z_hat = jnp.matmul(R, x - x_opt)
-    z_hat = jnp.matmul(lambda_alpha(10.0, max_num_dims, num_dims), z_hat)
+    z_hat = jnp.power(10.0, _lambda_exp(max_num_dims, num_dims)) * z_hat
 
     z_tilde = jnp.where(
         jnp.abs(z_hat) > 0.5,
@@ -208,7 +220,7 @@ def rosenbrock(
 
     z = jnp.maximum(1.0, jnp.sqrt(num_dims) / 8.0) * (x - x_opt) + 1.0
     z_i = z[:-1]
-    z_ip1 = jnp.roll(z, -1)[:-1]
+    z_ip1 = z[1:]
 
     out = 100.0 * (z_i**2 - z_ip1) ** 2 + (z_i - 1) ** 2
     return jnp.sum(out * mask), jnp.array(0.0)
@@ -223,7 +235,7 @@ def rosenbrock_rotated(
 
     z = jnp.maximum(1.0, jnp.sqrt(num_dims) / 8.0) * jnp.matmul(R, x) + 0.5
     z_i = z[:-1]
-    z_ip1 = jnp.roll(z, -1)[:-1]
+    z_ip1 = z[1:]
 
     out = 100.0 * (z_i**2 - z_ip1) ** 2 + (z_i - 1) ** 2
     return jnp.sum(out * mask), jnp.array(0.0)
@@ -286,7 +298,7 @@ def sharp_ridge(
     mask = jnp.arange(max_num_dims - 1) < (num_dims - 1)
 
     z = jnp.matmul(R, x - x_opt)
-    z = jnp.matmul(lambda_alpha(10, max_num_dims, num_dims), z)
+    z = jnp.power(10.0, _lambda_exp(max_num_dims, num_dims)) * z
     z = jnp.matmul(Q, z)
 
     z_squared = jnp.square(z)
@@ -322,7 +334,7 @@ def rastrigin_rotated(
     z = jnp.matmul(R, x - x_opt)
     z = transform_asy(transform_osz(z), 0.2, num_dims)
     z = jnp.matmul(Q, z)
-    z = jnp.matmul(lambda_alpha(10.0, max_num_dims, num_dims), z)
+    z = jnp.power(10.0, _lambda_exp(max_num_dims, num_dims)) * z
     z = jnp.matmul(R, z)
 
     out_1 = jnp.cos(2 * jnp.pi * z)
@@ -343,66 +355,65 @@ def weierstrass(
     z = jnp.matmul(R, x - x_opt)
     z = transform_osz(z)
     z = jnp.matmul(Q, z)
-    z = jnp.matmul(lambda_alpha(0.01, max_num_dims, num_dims), z)
+    z = jnp.power(0.01, _lambda_exp(max_num_dims, num_dims)) * z
     z = jnp.matmul(R, z)
 
-    k_order = 12
-    half_pow_k = jnp.power(0.5, jnp.arange(k_order))
-    three_pow_k = jnp.power(3, jnp.arange(k_order))
-    f_0 = jnp.sum(half_pow_k * jnp.cos(jnp.pi * three_pow_k))
+    half_pow_k = jnp.asarray(_WEIERSTRASS_HALF_POW_K, dtype=z.dtype)
+    two_pi_three_pow_k = (2.0 * jnp.pi) * jnp.asarray(
+        _WEIERSTRASS_THREE_POW_K, dtype=z.dtype
+    )
+    f_0 = jnp.asarray(_WEIERSTRASS_F0, dtype=z.dtype)
 
     out = jnp.sum(
-        half_pow_k
-        * jnp.cos(2 * jnp.pi * three_pow_k * (z[:, None] + 0.5))
-        * mask[:, None]
+        half_pow_k * jnp.cos(two_pi_three_pow_k * (z[:, None] + 0.5)) * mask[:, None]
     )
     return 10 * (out / num_dims - f_0) ** 3, 10 * f_pen(x, num_dims) / num_dims
 
 
 def schaffers_f7(
     x: jax.Array, x_opt: jax.Array, R: jax.Array, Q: jax.Array, num_dims: int
-) -> BBOBResult | float:
+) -> BBOBResult:
     """Schaffers F7 Function ([1], p. 11)."""
     max_num_dims = x.shape[0]
     mask = jnp.arange(max_num_dims - 1) < (num_dims - 1)
 
-    if max_num_dims == 1:
-        return 0.0
-
     z = jnp.matmul(R, x - x_opt)
     z = transform_asy(z, 0.5, num_dims)
     z = jnp.matmul(Q, z)
-    z = jnp.matmul(lambda_alpha(10.0, max_num_dims, num_dims), z)
+    z = jnp.power(10.0, _lambda_exp(max_num_dims, num_dims)) * z
 
     z_i = z[:-1]
-    z_ip1 = jnp.roll(z, -1)[:-1]
+    z_ip1 = z[1:]
     s = jnp.sqrt(z_i**2 + z_ip1**2)
+    sqrt_s = jnp.sqrt(s)
 
-    out = jnp.sum((jnp.sqrt(s) + jnp.sqrt(s) * jnp.sin(50 * s**0.2) ** 2) * mask)
-    return (out / (num_dims - 1.0)) ** 2, 10 * f_pen(x, num_dims)
+    out = jnp.sum(jnp.where(mask, sqrt_s + sqrt_s * jnp.sin(50 * s**0.2) ** 2, 0.0))
+    denom = jnp.maximum(num_dims - 1.0, 1.0)
+    val = jnp.where(num_dims > 1, (out / denom) ** 2, 0.0)
+    return val, 10 * f_pen(x, num_dims)
 
 
 def schaffers_f7_ill_cond(
     x: jax.Array, x_opt: jax.Array, R: jax.Array, Q: jax.Array, num_dims: int
-) -> BBOBResult | float:
+) -> BBOBResult:
     """Schaffers F7 Function, moderately ill-conditioned ([1], p. 12)."""
     max_num_dims = x.shape[0]
     mask = jnp.arange(max_num_dims - 1) < (num_dims - 1)
 
-    if max_num_dims == 1:
-        return 0.0
-
     z = jnp.matmul(R, x - x_opt)
     z = transform_asy(z, 0.5, num_dims)
     z = jnp.matmul(Q, z)
-    z = jnp.matmul(lambda_alpha(1000.0, max_num_dims, num_dims), z)
+    z = jnp.power(1000.0, _lambda_exp(max_num_dims, num_dims)) * z
 
     z_i = z[:-1]
-    z_ip1 = jnp.roll(z, -1)[:-1]
+    z_ip1 = z[1:]
     s = jnp.sqrt(z_i**2 + z_ip1**2)
+    sqrt_s = jnp.sqrt(s)
 
-    out = jnp.sum((jnp.sqrt(s) + jnp.sqrt(s) * jnp.sin(50 * s**0.2) ** 2) * mask)
-    return (out / (num_dims - 1.0)) ** 2, 10 * f_pen(x, num_dims)
+    out = jnp.sum(jnp.where(mask, sqrt_s + sqrt_s * jnp.sin(50 * s**0.2) ** 2, 0.0))
+    denom = jnp.maximum(num_dims - 1.0, 1.0)
+    val = jnp.where(num_dims > 1, (out / denom) ** 2, 0.0)
+    return val, 10 * f_pen(x, num_dims)
 
 
 def griewank_rosenbrock(
@@ -414,11 +425,18 @@ def griewank_rosenbrock(
 
     z = jnp.maximum(1.0, jnp.sqrt(num_dims) / 8.0) * jnp.matmul(R, x) + 0.5
     z_i = z[:-1]
-    z_ip1 = jnp.roll(z, -1)[:-1]
+    z_ip1 = z[1:]
 
     s = 100.0 * (z_i**2 - z_ip1) ** 2 + (z_i - 1) ** 2
     out = s / 4000.0 - jnp.cos(s)
-    return 10.0 * jnp.sum(out * mask) / (num_dims - 1) + 10, jnp.array(0.0)
+    denom = jnp.maximum(num_dims - 1.0, 1.0)
+    val = (
+        jnp.where(
+            num_dims > 1, 10.0 * jnp.sum(jnp.where(mask, out, 0.0)) / denom, -10.0
+        )
+        + 10.0
+    )
+    return val, jnp.array(0.0)
 
 
 def schwefel(
@@ -432,148 +450,184 @@ def schwefel(
     x_opt = 4.2096874633 * bernoulli / 2
 
     x_hat = 2.0 * bernoulli * x
-    x_hat_i = x_hat
-    x_hat_im1 = jnp.roll(x_hat, 1).at[0].set(0.0)
-    x_opt_im1 = jnp.roll(x_opt, 1).at[0].set(0.0)
-    z_hat = x_hat_i + 0.25 * (x_hat_im1 - 2 * jnp.abs(x_opt_im1))
+    zero = jnp.zeros((1,), dtype=x_hat.dtype)
+    x_hat_im1 = jnp.concatenate([zero, x_hat[:-1]])
+    x_opt_im1 = jnp.concatenate([zero, x_opt[:-1]])
+    z_hat = x_hat + 0.25 * (x_hat_im1 - 2 * jnp.abs(x_opt_im1))
     z = 100 * (
-        jnp.matmul(lambda_alpha(10, max_num_dims, num_dims), z_hat - 2 * jnp.abs(x_opt))
+        jnp.power(10.0, _lambda_exp(max_num_dims, num_dims))
+        * (z_hat - 2 * jnp.abs(x_opt))
         + 2 * jnp.abs(x_opt)
     )
 
     out = z * jnp.sin(jnp.sqrt(jnp.abs(z)))
     return (
-        -(jnp.sum(out * mask) / (100.0 * num_dims)) + 4.189828872724339,
+        -(jnp.sum(jnp.where(mask, out, 0.0)) / (100.0 * num_dims)) + 4.189828872724339,
         100 * f_pen(z / 100, num_dims),
     )
+
+
+def _gallagher_peaks(
+    x_opt: jax.Array,
+    Q: jax.Array,
+    num_dims: int | jax.Array,
+    max_num_dims: int,
+    num_optima: int,
+    alpha_0: float,
+    y_minval: float,
+    y_maxval: float,
+) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array]:
+    """Construct peak weights, permuted diagonal conditioning vectors, and centers."""
+    mask = jnp.arange(max_num_dims) < num_dims
+
+    key = jax.random.key(0)
+    key = jax.random.fold_in(key, Q[0, 0])
+
+    idx = jnp.arange(num_optima)
+    w = jnp.where(
+        idx == 0,
+        10.0,
+        1.1 + 8.0 * (idx - 1.0) / (num_optima - 2.0),
+    )
+
+    alpha_set = jnp.power(1000.0, 2.0 * jnp.arange(num_optima - 1) / (num_optima - 2))
+    key, subkey = jax.random.split(key)
+    alpha_permuted = jax.random.permutation(subkey, alpha_set)
+    alpha = jnp.empty((num_optima,), dtype=alpha_set.dtype)
+    alpha = alpha.at[0].set(alpha_0).at[1:].set(alpha_permuted)
+
+    exp = _lambda_exp(max_num_dims, num_dims)
+    diag_all = jnp.power(alpha[:, None], exp[None, :]) / (alpha[:, None] ** 0.25)
+
+    key, subkey = jax.random.split(key)
+    keys = jax.random.split(subkey, num_optima)
+
+    def permute_diag(diag_i: jax.Array, peak_key: jax.Array) -> jax.Array:
+        perm = jax.random.choice(
+            peak_key,
+            jnp.arange(max_num_dims),
+            shape=(max_num_dims,),
+            replace=False,
+            p=mask,
+        )
+        return diag_i[perm]
+
+    diag_perm = jax.vmap(permute_diag)(diag_all, keys)
+
+    key, subkey = jax.random.split(key)
+    y = jax.random.uniform(
+        subkey,
+        shape=(num_optima, max_num_dims),
+        minval=y_minval,
+        maxval=y_maxval,
+    )
+    y = y.at[0].set(x_opt) * mask
+    return w, diag_perm, y, mask
+
+
+def _gallagher(
+    x: jax.Array,
+    x_opt: jax.Array,
+    R: jax.Array,
+    Q: jax.Array,
+    num_dims: int | jax.Array,
+    num_optima: int,
+    alpha_0: float,
+    y_minval: float,
+    y_maxval: float,
+) -> BBOBResult:
+    """Evaluate a Gallagher peak function using 1D diagonal conditioning vectors."""
+    w, diag_perm, y, mask = _gallagher_peaks(
+        x_opt,
+        Q,
+        num_dims,
+        x.shape[0],
+        num_optima,
+        alpha_0,
+        y_minval,
+        y_maxval,
+    )
+
+    diff = x[None, :] - y
+    out = ((diff @ R.T) * diag_perm) @ R
+    quad = jnp.sum(jnp.where(mask[None, :], diff * out, 0.0), axis=-1)
+    peaks = w * jnp.exp(-quad / (2.0 * num_dims))
+    return jnp.square(transform_osz(10.0 - jnp.max(peaks))), f_pen(x, num_dims)
+
+
+def _gallagher_batch(
+    x_batch: jax.Array,
+    x_opt: jax.Array,
+    R: jax.Array,
+    Q: jax.Array,
+    num_dims: int | jax.Array,
+    num_optima: int,
+    alpha_0: float,
+    y_minval: float,
+    y_maxval: float,
+) -> BBOBResult:
+    """Evaluate a batch of solutions on a Gallagher peak function.
+
+    Hoists peak setup out of the population axis and uses two large BLAS GEMMs
+    on `(population_size * num_optima, max_num_dims)` without assuming `R` is
+    orthogonal.
+    """
+    pop_size, max_num_dims = x_batch.shape
+    w, diag_perm, y, mask = _gallagher_peaks(
+        x_opt,
+        Q,
+        num_dims,
+        max_num_dims,
+        num_optima,
+        alpha_0,
+        y_minval,
+        y_maxval,
+    )
+
+    diff = (x_batch[:, None, :] - y[None, :, :]).reshape(
+        pop_size * num_optima, max_num_dims
+    )
+    scaled = (diff @ R.T).reshape(pop_size, num_optima, max_num_dims) * diag_perm[
+        None, :, :
+    ]
+    out = scaled.reshape(pop_size * num_optima, max_num_dims) @ R
+    quad = jnp.sum(jnp.where(mask[None, :], diff * out, 0.0), axis=-1).reshape(
+        pop_size, num_optima
+    )
+    peaks = jnp.max(w[None, :] * jnp.exp(-quad / (2.0 * num_dims)), axis=-1)
+    vals = jnp.square(transform_osz(10.0 - peaks))
+    pens = f_pen(x_batch, num_dims)
+    return vals, pens
 
 
 def gallagher_101_me(
     x: jax.Array, x_opt: jax.Array, R: jax.Array, Q: jax.Array, num_dims: int
 ) -> BBOBResult:
     """Gallagher's Gaussian 101-me Peaks Function ([1], p. 13)."""
-    max_num_dims = x.shape[0]
-    mask = jnp.arange(max_num_dims) < num_dims
+    return _gallagher(x, x_opt, R, Q, num_dims, 101, 1000.0, -5.0, 5.0)
 
-    num_optima = 101
-    key = jax.random.key(0)
-    key = jax.random.fold_in(key, Q[0, 0])
 
-    w = jnp.where(
-        jnp.arange(num_optima) == 0,
-        10.0,
-        1.1 + 8.0 * (jnp.arange(num_optima) - 1.0) / (num_optima - 2.0),
-    )
-
-    alpha = jnp.zeros(num_optima)
-    alpha_set = jnp.power(1000.0, 2.0 * jnp.arange(num_optima - 1) / (num_optima - 2))
-    key, subkey = jax.random.split(key)
-    alpha_permuted = jax.random.permutation(subkey, alpha_set)
-    alpha = alpha.at[0].set(1000.0)
-    alpha = alpha.at[1:].set(alpha_permuted)
-    c = jax.vmap(
-        lambda alpha: lambda_alpha(alpha, max_num_dims, num_dims) / alpha**0.25
-    )(alpha)
-
-    key, subkey = jax.random.split(key)
-    keys = jax.random.split(subkey, num_optima)
-
-    def permute_diag(c_i, key):
-        perm = jax.random.choice(
-            key, jnp.arange(max_num_dims), shape=(max_num_dims,), replace=False, p=mask
-        )
-        diag = jnp.diag(c_i)
-        new_diag = diag[perm]
-        return c_i.at[jnp.arange(max_num_dims), jnp.arange(max_num_dims)].set(new_diag)
-
-    c = jax.vmap(permute_diag)(c, keys)
-
-    key, subkey = jax.random.split(key)
-    y = jax.random.uniform(
-        subkey,
-        shape=(
-            num_optima,
-            max_num_dims,
-        ),
-        minval=-5.0,
-        maxval=5.0,
-    )
-    y = y.at[0].set(x_opt) * mask
-
-    def f(c_i, y_i, w_i):
-        out = jnp.matmul(R, x - y_i)
-        out = jnp.matmul(c_i, out)
-        out = jnp.matmul(jnp.transpose(R), out)
-        out = jnp.dot(x - y_i, out * mask)
-        return w_i * jnp.exp(-out / (2 * num_dims))
-
-    out = jax.vmap(f)(c, y, w)
-    return jnp.square(transform_osz(10.0 - jnp.max(out))), f_pen(x, num_dims)
+def gallagher_101_me_batch(
+    x_batch: jax.Array, x_opt: jax.Array, R: jax.Array, Q: jax.Array, num_dims: int
+) -> BBOBResult:
+    """Batched Gallagher's Gaussian 101-me Peaks Function ([1], p. 13)."""
+    return _gallagher_batch(x_batch, x_opt, R, Q, num_dims, 101, 1000.0, -5.0, 5.0)
 
 
 def gallagher_21_hi(
     x: jax.Array, x_opt: jax.Array, R: jax.Array, Q: jax.Array, num_dims: int
 ) -> BBOBResult:
     """Gallagher's Gaussian 21-hi Peaks Function ([1], p. 13)."""
-    max_num_dims = x.shape[0]
-    mask = jnp.arange(max_num_dims) < num_dims
+    return _gallagher(x, x_opt * (3.92 / 4.0), R, Q, num_dims, 21, 1000.0**2, -4.9, 4.9)
 
-    x_opt *= 3.92 / 4.0
 
-    num_optima = 21
-    key = jax.random.key(0)
-    key = jax.random.fold_in(key, Q[0, 0])
-
-    w = jnp.where(
-        jnp.arange(num_optima) == 0,
-        10.0,
-        1.1 + 8.0 * (jnp.arange(num_optima) - 1.0) / (num_optima - 2.0),
+def gallagher_21_hi_batch(
+    x_batch: jax.Array, x_opt: jax.Array, R: jax.Array, Q: jax.Array, num_dims: int
+) -> BBOBResult:
+    """Batched Gallagher's Gaussian 21-hi Peaks Function ([1], p. 13)."""
+    return _gallagher_batch(
+        x_batch, x_opt * (3.92 / 4.0), R, Q, num_dims, 21, 1000.0**2, -4.9, 4.9
     )
-
-    alpha = jnp.zeros(num_optima)
-    alpha_set = jnp.power(1000.0, 2.0 * jnp.arange(num_optima - 1) / (num_optima - 2))
-    key, subkey = jax.random.split(key)
-    alpha_permuted = jax.random.permutation(subkey, alpha_set)
-    alpha = alpha.at[0].set(1000.0**2)
-    alpha = alpha.at[1:].set(alpha_permuted)
-    c = jax.vmap(
-        lambda alpha: lambda_alpha(alpha, max_num_dims, num_dims) / alpha**0.25
-    )(alpha)
-
-    key, subkey = jax.random.split(key)
-    keys = jax.random.split(subkey, num_optima)
-
-    def permute_diag(c_i, key):
-        perm = jax.random.choice(
-            key, jnp.arange(max_num_dims), shape=(max_num_dims,), replace=False, p=mask
-        )
-        diag = jnp.diag(c_i)
-        new_diag = diag[perm]
-        return c_i.at[jnp.arange(max_num_dims), jnp.arange(max_num_dims)].set(new_diag)
-
-    c = jax.vmap(permute_diag)(c, keys)
-
-    key, subkey = jax.random.split(key)
-    y = jax.random.uniform(
-        subkey,
-        shape=(
-            num_optima,
-            max_num_dims,
-        ),
-        minval=-4.9,
-        maxval=4.9,
-    )
-    y = y.at[0].set(x_opt) * mask
-
-    def f(c_i, y_i, w_i):
-        out = jnp.matmul(R, x - y_i)
-        out = jnp.matmul(c_i, out)
-        out = jnp.matmul(jnp.transpose(R), out)
-        out = jnp.dot(x - y_i, out * mask)
-        return w_i * jnp.exp(-out / (2 * num_dims))
-
-    out = jax.vmap(f)(c, y, w)
-    return jnp.square(transform_osz(10.0 - jnp.max(out))), f_pen(x, num_dims)
 
 
 def katsuura(
@@ -584,18 +638,14 @@ def katsuura(
     mask = jnp.arange(max_num_dims) < num_dims
 
     # num_terms = 32 in Hansen et al. (2010), but set to 30 to avoid overflow
-    num_terms = 30
-
     z = jnp.matmul(R, x - x_opt)
-    z = jnp.matmul(lambda_alpha(100.0, max_num_dims, num_dims), z)
+    z = jnp.power(100.0, _lambda_exp(max_num_dims, num_dims)) * z
     z = jnp.matmul(Q, z)
 
-    two_pow_j = jnp.power(2, jnp.arange(1, num_terms + 1))
-    sum = jnp.sum(
-        jnp.abs(two_pow_j * z[:, None] - jnp.round(two_pow_j * z[:, None])) / two_pow_j,
-        axis=1,
-    )
-    prod = jnp.prod(1 + jnp.arange(1, max_num_dims + 1) * sum * mask)
+    two_pow_j = jnp.asarray(_KATSUURA_TWO_POW_J, dtype=z.dtype)
+    scaled = two_pow_j * z[:, None]
+    per_dim = jnp.sum(jnp.abs(scaled - jnp.round(scaled)) / two_pow_j, axis=1)
+    prod = jnp.prod(1 + jnp.arange(1, max_num_dims + 1) * per_dim * mask)
     return (
         (10.0 / num_dims**2) * (jnp.power(prod, 10.0 / num_dims**1.2) - 1.0),
         f_pen(x, num_dims),
@@ -618,12 +668,12 @@ def lunacek(
     x_hat = 2 * jnp.sign(x_opt) * x
 
     z = jnp.matmul(R, x_hat - mu_0)
-    z = jnp.matmul(lambda_alpha(100, max_num_dims, num_dims), z)
+    z = jnp.power(100.0, _lambda_exp(max_num_dims, num_dims)) * z
     z = jnp.matmul(Q, z)
 
-    s_1 = jnp.sum(jnp.square(x_hat - mu_0) * mask)
-    s_2 = jnp.sum(jnp.square(x_hat - mu_1) * mask)
-    s_3 = jnp.sum(jnp.cos(2 * jnp.pi * z) * mask)
+    s_1 = jnp.sum(jnp.where(mask, jnp.square(x_hat - mu_0), 0.0))
+    s_2 = jnp.sum(jnp.where(mask, jnp.square(x_hat - mu_1), 0.0))
+    s_3 = jnp.sum(jnp.where(mask, jnp.cos(2 * jnp.pi * z), 0.0))
     return (
         jnp.minimum(s_1, d * num_dims + s * s_2) + 10.0 * (num_dims - s_3),
         10**4 * f_pen(x, num_dims),
@@ -662,6 +712,11 @@ bbob_fns = {
     "lunacek": lunacek,
 }
 
+bbob_batch_fns = {
+    "gallagher_101_me": gallagher_101_me_batch,
+    "gallagher_21_hi": gallagher_21_hi_batch,
+}
+
 fn_names_dict = {
     # Part 1: Separable functions
     "sphere": "Sphere Function",
@@ -669,7 +724,7 @@ fn_names_dict = {
     "rastrigin": "Rastrigin Function",
     "bueche_rastrigin": "Büche-Rastrigin Function",
     "linear_slope": "Linear Slope",
-    # Part 2: Functions with low or moderate conditioning
+    # Part 2: Functions with low or moderate conditions
     "attractive_sector": "Attractive Sector Function",
     "step_ellipsoidal": "Step Ellipsoidal Function",
     "rosenbrock": "Rosenbrock Function",
@@ -701,7 +756,7 @@ fn_names_short_dict = {
     "rastrigin": "Rastrigin",
     "bueche_rastrigin": "Büche-Rastrigin",
     "linear_slope": "Linear Slope",
-    # Part 2: Functions with low or moderate conditioning
+    # Part 2: Functions with low or moderate conditions
     "attractive_sector": "Attractive Sector",
     "step_ellipsoidal": "Step Ellipsoidal",
     "rosenbrock": "Rosenbrock",
