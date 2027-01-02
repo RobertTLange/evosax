@@ -41,7 +41,7 @@ class SolutionFeaturizer:
     def init(self):
         return SolutionFeaturesState(
             best_solution=jnp.full((self.num_dims,), jnp.nan),
-            best_fitness=jnp.inf,
+            best_fitness=jax.lax.select(self.maximize, -jnp.inf, jnp.inf),
             generation_counter=0,
         )
 
@@ -54,16 +54,14 @@ class SolutionFeaturizer:
         std: jax.Array,
         state: SolutionFeaturesState,
     ) -> tuple[jax.Array, SolutionFeaturesState]:
-        diff_mean = population - mean
-        sol_out = jnp.expand_dims(population, axis=-1)
+        features = [jnp.expand_dims(population, axis=-1)]
 
-        if self.norm_diff_mean:
-            norm_diff_mean = jnp.expand_dims(diff_mean / std, axis=-1)
-            sol_out = jnp.concatenate([sol_out, norm_diff_mean], axis=-1)
-
-        if self.norm_diff_mean_sq:
-            norm_diff_mean_sq = jnp.expand_dims(jnp.square(diff_mean / std), axis=-1)
-            sol_out = jnp.concatenate([sol_out, norm_diff_mean_sq], axis=-1)
+        if self.norm_diff_mean or self.norm_diff_mean_sq:
+            norm_diff_mean = (population - mean) / std
+            if self.norm_diff_mean:
+                features.append(jnp.expand_dims(norm_diff_mean, axis=-1))
+            if self.norm_diff_mean_sq:
+                features.append(jnp.expand_dims(jnp.square(norm_diff_mean), axis=-1))
 
         if self.maximize:
             best_solution, best_fitness = update_best_solution_and_fitness(
@@ -74,16 +72,20 @@ class SolutionFeaturizer:
             best_solution, best_fitness = update_best_solution_and_fitness(
                 population, fitness, state.best_solution, state.best_fitness
             )
-        if self.diff_best:
-            diff_best = jnp.expand_dims(population - best_solution, axis=-1)
-            sol_out = jnp.concatenate([sol_out, diff_best], axis=-1)
 
-        if self.norm_diff_best:
-            dist_best_norm = jax.vmap(normalize, in_axes=(1, None, None), out_axes=1)(
-                population - best_solution, -0.5, 0.5
-            )
-            dist_best_norm = jnp.expand_dims(dist_best_norm, axis=-1)
-            sol_out = jnp.concatenate([sol_out, dist_best_norm], axis=-1)
+        if self.diff_best or self.norm_diff_best:
+            diff_best = population - best_solution
+            if self.diff_best:
+                features.append(jnp.expand_dims(diff_best, axis=-1))
+            if self.norm_diff_best:
+                dist_best_norm = jax.vmap(
+                    normalize, in_axes=(1, None, None), out_axes=1
+                )(diff_best, -0.5, 0.5)
+                features.append(jnp.expand_dims(dist_best_norm, axis=-1))
+
+        sol_out = (
+            features[0] if len(features) == 1 else jnp.concatenate(features, axis=-1)
+        )
         return sol_out, SolutionFeaturesState(
             best_solution=best_solution,
             best_fitness=best_fitness,

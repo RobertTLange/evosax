@@ -86,20 +86,6 @@ class EvoTransformer(nn.Module):
             dropout_prob=self.dropout_prob,
             use_bias=self.use_bias,
         )
-        self.lift_transformer = nn.vmap(
-            self.transformer_backbone,
-            variable_axes={"params": None},
-            split_rngs={"params": False, "dropout": False},
-            in_axes=(0, None, None, None),
-            out_axes=0,
-        )
-        self.lift_distribution = nn.vmap(
-            self.dist_update,
-            variable_axes={"params": None},
-            split_rngs={"params": False, "dropout": False},
-            in_axes=(0, None),
-            out_axes=0,
-        )
 
     @nn.compact
     def __call__(
@@ -136,59 +122,73 @@ class EvoTransformer(nn.Module):
         if verbose:
             print("Solution encoding shape after reshape:", sol_encoding.shape)
 
-        if self.use_fitness_encoder:
-            fit_encoding = jnp.repeat(
-                fit_encoding.reshape(1, *fit_encoding.shape), num_dims, axis=0
-            )
-            if verbose:
-                print("Fitness encoding shape after reshape:", fit_encoding.shape)
-
         if self.use_dist_encoder:
             dist_encoding = dist_encoding.transpose(2, 0, 1, 3)
             if verbose:
                 print("Dist encoding shape after reshape:", dist_encoding.shape)
 
-        if self.use_crossd_encoder:
-            crossd_encoding = jnp.repeat(
-                crossd_encoding.reshape(1, *crossd_encoding.shape), num_dims, axis=0
-            )
-            if verbose:
-                print("Crossd encoding shape after reshape:", crossd_encoding.shape)
-
-        combined_encoding = sol_encoding
         if self.use_fitness_encoder:
-            combined_encoding = jnp.concatenate(
-                [combined_encoding, fit_encoding], axis=-1
+            sol_fit = jnp.concatenate(
+                [
+                    sol_encoding,
+                    jnp.broadcast_to(fit_encoding[None], sol_encoding.shape),
+                ],
+                axis=-1,
+            ).reshape(num_dims, batch_size, seq_len, -1)
+        else:
+            sol_fit = sol_encoding.reshape(num_dims, batch_size, seq_len, -1)
+
+        parts = [sol_fit]
+        if self.use_dist_encoder:
+            parts.append(dist_encoding)
+        if self.use_crossd_encoder:
+            parts.append(
+                jnp.broadcast_to(
+                    crossd_encoding.reshape(1, batch_size, seq_len, -1),
+                    (
+                        num_dims,
+                        batch_size,
+                        seq_len,
+                        crossd_encoding.shape[-2] * crossd_encoding.shape[-1],
+                    ),
+                )
             )
-        combined_encoding = combined_encoding.reshape(num_dims, batch_size, seq_len, -1)
+
+        combined_encoding = (
+            parts[0] if len(parts) == 1 else jnp.concatenate(parts, axis=-1)
+        )
         if verbose:
             print("Combined encoding shape:", combined_encoding.shape)
 
-        if self.use_dist_encoder:
-            combined_encoding = jnp.concatenate(
-                [combined_encoding, dist_encoding], axis=-1
+        flat_mask = mask
+        if mask is not None and mask.ndim >= 3 and mask.shape[0] == batch_size:
+            flat_mask = jnp.broadcast_to(mask[None], (num_dims, *mask.shape)).reshape(
+                num_dims * batch_size, *mask.shape[1:]
             )
-            if verbose:
-                print("Combined encoding shape after dist:", combined_encoding.shape)
 
-        if self.use_crossd_encoder:
-            crossd_encoding = crossd_encoding.reshape(num_dims, batch_size, seq_len, -1)
-            combined_encoding = jnp.concatenate(
-                [combined_encoding, crossd_encoding], axis=-1
-            )
-            if verbose:
-                print("Combined encoding shape after crossd:", combined_encoding.shape)
-
-        out, mhsa_att = self.lift_transformer(name="DimBatchedTransformer")(
-            combined_encoding, mask, add_positional_encoding, train
+        out, mhsa_att = self.transformer_backbone(name="DimBatchedTransformer")(
+            combined_encoding.reshape(num_dims * batch_size, seq_len, -1),
+            flat_mask,
+            add_positional_encoding,
+            train,
         )
+        out = out.reshape(num_dims, batch_size, seq_len, self.embed_dim)
         if self.out_att_maps:
-            mhsa_att = jnp.array(mhsa_att).transpose(2, 1, 0, 3, 4, 5)
+            mhsa_att = jnp.array(
+                [
+                    a.reshape(num_dims, batch_size, self.num_heads, seq_len, seq_len)
+                    for a in mhsa_att
+                ]
+            ).transpose(2, 1, 0, 3, 4, 5)
         if verbose:
             print("Transformer output shape:", out.shape)
 
-        distrib_out = self.lift_distribution(name="DistributionUpdate")(out, train)
-        distrib_out = distrib_out.transpose(3, 1, 2, 0)
+        distrib_out = self.dist_update(name="DistributionUpdate")(
+            out.reshape(num_dims * batch_size * seq_len, self.embed_dim), train
+        )
+        distrib_out = distrib_out.reshape(num_dims, batch_size, seq_len, 2).transpose(
+            3, 1, 2, 0
+        )
         if verbose:
             print("Distribution output shape:", distrib_out.shape)
 
