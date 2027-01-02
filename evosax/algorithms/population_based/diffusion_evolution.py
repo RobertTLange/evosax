@@ -90,18 +90,24 @@ def fitness_mapping_energy(fitness: Fitness, temperature: float = 1.0) -> jax.Ar
     """Map fitness to unnormalized Boltzmann weights.
 
     Computes `exp(-fitness / temperature)` up to a constant factor, so a lower
-    fitness gives a higher weight.
+    fitness gives a higher weight. Non-finite entries (`NaN`, `+inf`, `-inf`)
+    are assigned zero weight whenever at least one finite fitness exists.
 
     Args:
         fitness: Fitness values. Lower is better.
         temperature: Temperature dividing the fitness.
 
     Returns:
-        Positive weights with the same shape as `fitness`.
+        Non-negative weights with the same shape as `fitness`.
     """
-    fitness = -fitness / temperature
-    fitness = fitness - fitness.max() + 5.0
-    return jnp.exp(fitness)
+    finite_mask = jnp.isfinite(fitness)
+    safe_fitness = jnp.where(finite_mask, fitness, 0.0)
+    scaled = -safe_fitness / temperature
+    has_finite = jnp.any(finite_mask)
+    max_val = jnp.max(jnp.where(finite_mask, scaled, -jnp.inf))
+    max_val = jnp.where(has_finite, max_val, 0.0)
+    shifted = jnp.where(finite_mask, scaled - max_val + 5.0, -jnp.inf)
+    return jnp.exp(jnp.where(has_finite, shifted, 0.0))
 
 
 class DiffusionEvolution(PopulationBasedAlgorithm):
@@ -249,18 +255,38 @@ def estimate_x_0(
     fitness: Fitness,
     alpha: jax.Array,
 ) -> jax.Array:
-    """Estimate the initial point x_0."""
+    """Estimate the initial point x_0 via BLAS GEMM and log-space normalization."""
+    sqrt_alpha = jnp.sqrt(alpha)
+    one_minus_alpha = 1.0 - alpha
+    inv_two_var = 0.5 / jnp.maximum(
+        one_minus_alpha, jnp.asarray(1e-12, dtype=alpha.dtype)
+    )
 
-    def estimate(x_t):
-        mu = jnp.sqrt(alpha) * population_latent
-        std = jnp.sqrt(1 - alpha)
-        prob = fitness * gaussian_prob(x_t, mu, std)
+    # Midpoint-shift both point sets by (1 + sqrt(alpha)) / 2 * mean(z) so
+    # ||u_i - v_j||^2 == ||z_i - sqrt(alpha) * z_j||^2 without catastrophic
+    # cancellation when alpha is close to 1 and population has a large offset.
+    z_mean = jnp.mean(population_latent, axis=0)
+    z_centered = population_latent - z_mean
+    half_shift = 0.5 * (1.0 - sqrt_alpha) * z_mean
+    u = z_centered + half_shift
+    v = sqrt_alpha * z_centered - half_shift
 
-        x_0_hat = jnp.dot(prob, population) / jnp.clip(jnp.sum(prob), min=1e-08)
-        return x_0_hat
+    dist_sq = jnp.maximum(
+        0.0,
+        jnp.sum(u * u, axis=-1)[:, None]
+        + jnp.sum(v * v, axis=-1)[None, :]
+        - 2.0 * (u @ v.T),
+    )
 
-    x_0_hat = jax.vmap(estimate)(population_latent)
-    return x_0_hat
+    pos = fitness > 0.0
+    safe_fitness = jnp.where(pos, fitness, 1.0)
+    log_fitness = jnp.where(pos, jnp.log(safe_fitness), -jnp.inf)
+    log_weights = log_fitness[None, :] - inv_two_var * dist_sq
+
+    has_pos = jnp.any(pos)
+    safe_log_weights = jnp.where(has_pos, log_weights, 0.0)
+    weights = jax.nn.softmax(safe_log_weights, axis=-1)
+    return jnp.where(has_pos, weights @ population, 0.0)
 
 
 def gaussian_prob(x, mean, std):
