@@ -1,5 +1,3 @@
-from functools import partial
-
 import jax
 import jax.numpy as jnp
 from flax import linen as nn
@@ -19,9 +17,13 @@ class CompressionPerceiver(nn.Module):
     use_bias: bool = False
     out_att_maps: bool = False
 
-    def setup(self):
-        self.cross_attn_population = partial(
-            PerceiverEncoder,
+    @nn.compact
+    def __call__(
+        self, x: jax.Array, train: bool = False
+    ) -> tuple[jax.Array, list[jax.Array]]:
+        batch_size, seq_len, num_inputs, feat_dim = x.shape
+        x_flat = x.reshape(batch_size * seq_len, num_inputs, feat_dim)
+        encoder = PerceiverEncoder(
             num_latents=self.num_latents,
             latent_dim=self.latent_dim,
             embed_dim=self.embed_dim,
@@ -31,30 +33,43 @@ class CompressionPerceiver(nn.Module):
             input_dropout_prob=self.input_dropout_prob,
             use_bias=self.use_bias,
             out_att_maps=self.out_att_maps,
+            name="CompressionPerceiver",
         )
-        self.lift_cross = nn.vmap(
-            self.cross_attn_population,
-            variable_axes={"params": None},
-            split_rngs={"params": False, "dropout": True},
-            in_axes=(0, None, None, None),
-            out_axes=0,
-        )
+        out, att = encoder(x_flat, None, False, train)
+        out = out.reshape(batch_size, seq_len, self.num_latents, self.embed_dim)
+        if self.out_att_maps:
+            att = [a.reshape(batch_size, seq_len, *a.shape[1:]) for a in att]
+        return out, att
+
+
+class _SolutionPerceiverCore(nn.Module):
+    num_latents: int
+    latent_dim: int
+    embed_dim: int
+    num_heads: int
+    num_layers: int = 1
+    dropout_prob: float = 0.0
+    input_dropout_prob: float = 0.0
+    use_bias: bool = False
+    out_att_maps: bool = False
 
     @nn.compact
     def __call__(
-        self, x: jax.Array, train: bool = False
+        self, x_flat: jax.Array, train: bool = False
     ) -> tuple[jax.Array, list[jax.Array]]:
-        x = x.transpose(1, 0, 2, 3)
-        out, att = self.lift_cross(name="CompressionPerceiver")(
-            x,
-            None,
-            False,
-            train,
+        encoder = PerceiverEncoder(
+            num_latents=self.num_latents,
+            latent_dim=self.latent_dim,
+            embed_dim=self.embed_dim,
+            num_heads=self.num_heads,
+            num_layers=self.num_layers,
+            dropout_prob=self.dropout_prob,
+            input_dropout_prob=self.input_dropout_prob,
+            use_bias=self.use_bias,
+            out_att_maps=self.out_att_maps,
+            name="CompressionPerceiver",
         )
-        out = out.transpose(1, 0, 2, 3)
-        if self.out_att_maps:
-            att = [jnp.array(a).transpose(1, 0, 2, 3, 4) for a in att]
-        return out, att
+        return encoder(x_flat, None, False, train)
 
 
 class SolutionPerceiver(nn.Module):
@@ -68,9 +83,15 @@ class SolutionPerceiver(nn.Module):
     use_bias: bool = False
     out_att_maps: bool = False
 
-    def setup(self):
-        self.cross_attn_population = partial(
-            CompressionPerceiver,
+    @nn.compact
+    def __call__(
+        self, x: jax.Array, train: bool = False
+    ) -> tuple[jax.Array, list[jax.Array]]:
+        batch_size, seq_len, pop_size, num_dims, feat_dim = x.shape
+        x_flat = x.transpose(3, 0, 1, 2, 4).reshape(
+            num_dims * batch_size * seq_len, pop_size, feat_dim
+        )
+        out, att = _SolutionPerceiverCore(
             num_latents=self.num_latents,
             latent_dim=self.latent_dim,
             embed_dim=self.embed_dim,
@@ -80,27 +101,19 @@ class SolutionPerceiver(nn.Module):
             input_dropout_prob=self.input_dropout_prob,
             use_bias=self.use_bias,
             out_att_maps=self.out_att_maps,
-        )
-        self.lift_cross = nn.vmap(
-            self.cross_attn_population,
-            variable_axes={"params": None},
-            split_rngs={"params": False, "dropout": False},
-            in_axes=(0, None),
-            out_axes=0,
-        )
-
-    @nn.compact
-    def __call__(
-        self, x: jax.Array, train: bool = False
-    ) -> tuple[jax.Array, list[jax.Array]]:
-        x = x.transpose(3, 0, 1, 2, 4)
-        out, att = self.lift_cross(name="SolutionPerceiver")(
-            x,
-            train,
+            name="SolutionPerceiver",
+        )(x_flat, train)
+        out = out.reshape(
+            num_dims, batch_size, seq_len, self.num_latents, self.embed_dim
         )
         out = out.transpose(1, 2, 3, 0, 4)
         if self.out_att_maps:
-            att = [jnp.array(a).transpose(1, 2, 0, 3, 4, 5) for a in att]
+            att = [
+                a.reshape(num_dims, batch_size, seq_len, *a.shape[1:]).transpose(
+                    1, 2, 0, 3, 4, 5
+                )
+                for a in att
+            ]
         return out, att
 
 
@@ -113,9 +126,13 @@ class DistributionAttention(nn.Module):
     use_bias: bool = False
     out_att_maps: bool = False
 
-    def setup(self):
-        self.transformer = partial(
-            AttentionEncoder,
+    @nn.compact
+    def __call__(
+        self, x: jax.Array, train: bool = True
+    ) -> tuple[jax.Array, list[jax.Array]]:
+        batch_size, seq_len, num_dims, feat_dim = x.shape
+        x_flat = x.reshape(batch_size * seq_len, num_dims, feat_dim)
+        encoder = AttentionEncoder(
             num_heads=self.num_heads,
             embed_dim=self.embed_dim,
             num_layers=self.num_layers,
@@ -123,25 +140,14 @@ class DistributionAttention(nn.Module):
             input_dropout_prob=self.input_dropout_prob,
             use_bias=self.use_bias,
             out_att_maps=self.out_att_maps,
+            name="DistributionAttention",
         )
-
-        self.lift_att = nn.vmap(
-            self.transformer,
-            variable_axes={"params": None},
-            split_rngs={"params": False, "dropout": False},
-            in_axes=(0, None, None, None),
-            out_axes=0,
-        )
-
-    @nn.compact
-    def __call__(
-        self, x: jax.Array, train: bool = True
-    ) -> tuple[jax.Array, list[jax.Array]]:
-        x = x.transpose(1, 0, 2, 3)
-        out, att = self.lift_att(name="DistributionAttention")(x, None, False, train)
-        out = out.transpose(1, 0, 2, 3)
+        out, att = encoder(x_flat, None, False, train)
+        out = out.reshape(batch_size, seq_len, num_dims, self.embed_dim)
         if self.out_att_maps:
-            att = jnp.array(att).transpose(2, 1, 0, 3, 4, 5)
+            att = jnp.array(
+                [a.reshape(batch_size, seq_len, *a.shape[1:]) for a in att]
+            ).transpose(1, 2, 0, 3, 4, 5)
         return out, att
 
 

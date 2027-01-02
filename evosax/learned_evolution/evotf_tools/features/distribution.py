@@ -4,9 +4,17 @@ import jax
 import jax.numpy as jnp
 from flax import struct
 
-from evosax.algorithms.distribution_based.xnes import get_weights as get_nes_weights
-
 from ...fitness_shaping import centered_rank
+
+
+def _get_nes_weights(population_size: int) -> jax.Array:
+    """Rank-based SNES/xNES weights summing to zero (avoids circular import)."""
+    weights = jnp.clip(
+        jnp.log(population_size / 2 + 1) - jnp.log(jnp.arange(1, population_size + 1)),
+        min=0.0,
+    )
+    weights = weights / jnp.sum(weights)
+    return weights - 1 / population_size
 
 
 class TraceConstructor:
@@ -18,12 +26,7 @@ class TraceConstructor:
         return jnp.zeros((self.num_dims, self.timescales.shape[0]))
 
     def update(self, paths: jax.Array, diff: jax.Array) -> jax.Array:
-        def update_path(lr, path, diff):
-            return (1 - lr) * path + lr * diff
-
-        return jax.vmap(update_path, in_axes=(0, 1, None), out_axes=1)(
-            self.timescales, paths, diff
-        )
+        return (1.0 - self.timescales) * paths + jnp.outer(diff, self.timescales)
 
 
 @struct.dataclass
@@ -84,8 +87,9 @@ class DistributionFeaturizer:
         std: jax.Array,
         state: DistributionFeaturesState,
     ) -> tuple[jax.Array, DistributionFeaturesState]:
-        ranks = fitness.argsort()
-        weights = get_nes_weights(fitness.shape[0])
+        safe_fitness = jnp.where(jnp.isnan(fitness), jnp.inf, fitness)
+        ranks = safe_fitness.argsort()
+        weights = _get_nes_weights(fitness.shape[0])
         noise = (x - mean) / std
         sorted_noise = noise[ranks]
         grad_mean = jnp.dot(weights, sorted_noise).reshape(-1, 1)

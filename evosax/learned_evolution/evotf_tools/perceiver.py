@@ -2,7 +2,7 @@ import jax
 import jax.numpy as jnp
 from flax import linen as nn
 
-from .shared import MLP, PositionalEncoding, expand_mask, scaled_dot_product
+from .shared import MLP, PositionalEncoding, expand_mask
 
 
 class MultiheadPerceiver(nn.Module):
@@ -51,23 +51,23 @@ class MultiheadPerceiver(nn.Module):
         train: bool = True,
     ) -> tuple[jax.Array, jax.Array | None]:
         batch_size, seq_length, embed_dim = x.shape
+        head_dim = embed_dim // self.num_heads
         if mask is not None:
             mask = expand_mask(mask)
         q = self.q_proj(self.latents)
-        q = jnp.repeat(q.reshape(1, *q.shape), batch_size, axis=0)
-        q = q.reshape(batch_size, self.num_latents, self.num_heads, -1)
-        q = q.transpose(0, 2, 1, 3)
+        q = q.reshape(self.num_latents, self.num_heads, head_dim).transpose(1, 0, 2)
 
         kv = self.kv_proj(x)
-        kv = kv.reshape(batch_size, seq_length, self.num_heads, -1)
-        kv = kv.transpose(0, 2, 1, 3)
-        k, v = jnp.array_split(kv, 2, axis=-1)
+        kv = kv.reshape(batch_size, seq_length, self.num_heads, 2, head_dim)
 
-        attention = scaled_dot_product(q, k, mask)
+        attn_logits = jnp.einsum("hld,bshd->bhls", q, kv[:, :, :, 0, :])
+        attn_logits = attn_logits / jnp.sqrt(head_dim)
+        if mask is not None:
+            attn_logits = jnp.where(mask == 0, -9e15, attn_logits)
+        attention = nn.softmax(attn_logits, axis=-1)
         attention = self.attn_dropout(attention, deterministic=not train)
-        values = jnp.matmul(attention, v)
-        values = values.transpose(0, 2, 1, 3)
-        values = values.reshape(batch_size, self.num_latents, self.embed_dim)
+        values = jnp.einsum("bhls,bshd->blhd", attention, kv[:, :, :, 1, :])
+        values = values.reshape(batch_size, self.num_latents, embed_dim)
         out = self.out_proj(values)
         out = self.resid_dropout(out, deterministic=not train)
         if self.out_att_maps:
