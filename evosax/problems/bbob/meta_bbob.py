@@ -128,8 +128,8 @@ class MetaBBOBProblem(MetaProblem):
 
         # Sample rotation matrices
         key_R, key_Q = jax.random.split(key)
-        R = self.generate_random_rotation(key_R, self.max_num_dims)
-        Q = self.generate_random_rotation(key_Q, self.max_num_dims)
+        R = self.generate_random_rotation(key_R, num_dims)
+        Q = self.generate_random_rotation(key_Q, num_dims)
 
         # Sample noise model parameters
         noise_params = self.noise_model.sample_params(key_noise)
@@ -202,7 +202,9 @@ class MetaBBOBProblem(MetaProblem):
             maxval=self.x_range[1],
         )
 
-    def generate_random_rotation(self, key: jax.Array, num_dims: int) -> jax.Array:
+    def generate_random_rotation(
+        self, key: jax.Array, num_dims: int | jax.Array
+    ) -> jax.Array:
         """Generate a random (n, n) rotation matrix uniformly sampled from SO(n).
 
         This implementation follows the method described in:
