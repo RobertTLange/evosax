@@ -94,13 +94,16 @@ class iAMaLGaM_Full(DistributionBasedAlgorithm):
         super().__init__(population_size, solution, fitness_shaping_fn, metrics_fn)
 
         self.elite_ratio = 0.5
-        alpha_ams = (
-            0.5
-            * self.elite_ratio
-            * self.population_size
-            / (self.population_size - self.num_elites)
-        )
-        self.ams_population_size = int(alpha_ams * (self.population_size - 1))
+        if self.population_size > self.num_elites:
+            alpha_ams = (
+                0.5
+                * self.elite_ratio
+                * self.population_size
+                / (self.population_size - self.num_elites)
+            )
+            self.ams_population_size = int(alpha_ams * (self.population_size - 1))
+        else:
+            self.ams_population_size = 0
 
         # std schedule
         self.std_schedule = std_schedule
@@ -175,8 +178,9 @@ class iAMaLGaM_Full(DistributionBasedAlgorithm):
         state: State,
         params: Params,
     ) -> State:
-        # Sort
-        idx = jnp.argsort(fitness)[: self.num_elites]
+        # Sort (treat failed NaN evaluations as worst so they cannot poison elites)
+        safe_fitness = jnp.where(jnp.isnan(fitness), jnp.inf, fitness)
+        idx = jnp.argsort(safe_fitness)[: self.num_elites]
         elites = population[idx]
         fitness_elites = fitness[idx]
 
@@ -184,9 +188,14 @@ class iAMaLGaM_Full(DistributionBasedAlgorithm):
         improvement_mask = fitness_elites < state.best_fitness_shaped
         any_improvement = jnp.any(improvement_mask)
 
-        # Standard deviation ratio
-        sdr = self.standard_deviation_ratio(
-            improvement_mask, elites, state.C, state.mean
+        # Standard deviation ratio (only needed when an improvement occurred)
+        sdr = jax.lax.cond(
+            any_improvement,
+            lambda _: self.standard_deviation_ratio(
+                improvement_mask, elites, state.C, state.mean
+            ),
+            lambda _: jnp.asarray(0.0, dtype=state.C.dtype),
+            None,
         )
 
         # Adaptive variance scaling
@@ -248,6 +257,8 @@ class iAMaLGaM_Full(DistributionBasedAlgorithm):
         Returns:
             The population with the chosen members shifted.
         """
+        if self.ams_population_size == 0:
+            return population
         idx = jax.random.choice(
             key, self.population_size, (self.ams_population_size,), replace=False
         )
@@ -278,12 +289,33 @@ class iAMaLGaM_Full(DistributionBasedAlgorithm):
             The scalar standard deviation ratio.
         """
         # Compute average solutions that improved fitness
-        solution_avg_imp = jnp.dot(improvement_mask, elites) / jnp.sum(improvement_mask)
+        num_improved = jnp.sum(improvement_mask)
+        solution_avg_imp = jnp.dot(improvement_mask, elites) / jnp.maximum(
+            num_improved, 1
+        )
 
-        # Compute SDR
-        L = jax.scipy.linalg.cholesky(C, lower=True)
-        conditioned_diff = jnp.linalg.inv(L) @ (solution_avg_imp - mean)
-        sdr = jnp.max(jnp.abs(conditioned_diff))
+        # Compute SDR via O(D^2) triangular solve instead of O(D^3) inv(L)
+        C_sym = 0.5 * (C + C.T)
+        L = jax.scipy.linalg.cholesky(C_sym, lower=True)
+        diag_L = jnp.diag(L)
+        chol_ok = jnp.all(jnp.isfinite(diag_L) & (diag_L > 0.0))
+        eps = jnp.sqrt(jnp.finfo(C_sym.dtype).eps)
+        L_safe = jax.lax.cond(
+            chol_ok,
+            lambda _: L,
+            lambda _: jax.scipy.linalg.cholesky(
+                C_sym + eps * jnp.eye(C_sym.shape[0], dtype=C_sym.dtype), lower=True
+            ),
+            None,
+        )
+        conditioned_diff = jax.scipy.linalg.solve_triangular(
+            L_safe, solution_avg_imp - mean, lower=True
+        )
+        sdr = jnp.where(
+            num_improved > 0,
+            jnp.max(jnp.abs(conditioned_diff)),
+            jnp.asarray(0.0, dtype=C_sym.dtype),
+        )
         return sdr
 
     def adaptive_variance_scaling(
