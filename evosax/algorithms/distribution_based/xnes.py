@@ -135,19 +135,17 @@ class xNES(DistributionBasedAlgorithm):
         )
         mean = optax.apply_updates(state.mean, updates)
 
-        # Compute grad for std
-        grad_M = jnp.einsum(
-            "i,ijk->jk",
-            fitness,
-            jax.vmap(jnp.outer)(state.z, state.z) - jnp.eye(self.num_dims),
-        )
-        grad_std = jnp.trace(grad_M) / self.num_dims
+        # Compute grad_M via single BLAS GEMM instead of (P, D, D) vmap(outer)
+        sum_fitness = jnp.sum(fitness)
+        eye = jnp.eye(self.num_dims, dtype=state.z.dtype)
+        raw_grad_M = (state.z * fitness[:, None]).T @ state.z
+        grad_std = (jnp.trace(raw_grad_M) / self.num_dims) - sum_fitness
 
         # Update std
         std = state.std * jnp.exp(0.5 * state.lr_std * grad_std)
 
         # Update B
-        grad_B = grad_M - grad_std * jnp.eye(self.num_dims)
+        grad_B = raw_grad_M - (grad_std + sum_fitness) * eye
         B = state.B @ jax.scipy.linalg.expm(0.5 * params.lr_B * grad_B)
 
         return state.replace(mean=mean, std=std, opt_state=opt_state, B=B)

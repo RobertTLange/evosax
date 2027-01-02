@@ -96,12 +96,16 @@ class CMA_ES(DistributionBasedAlgorithm):
             jnp.arange(1, self.population_size + 1)
         )  # Eq. (48)
 
-        mu_eff = jnp.sum(weights_prime[: self.num_elites]) ** 2 / jnp.sum(
-            weights_prime[: self.num_elites] ** 2
-        )  # Eq. (8)
-        mu_eff_minus = jnp.sum(weights_prime[self.num_elites :]) ** 2 / jnp.sum(
-            weights_prime[self.num_elites :] ** 2
-        )  # Table 1
+        if self.population_size == 1:
+            mu_eff = jnp.asarray(1.0)
+            mu_eff_minus = jnp.asarray(0.0)
+        else:
+            mu_eff = jnp.sum(weights_prime[: self.num_elites]) ** 2 / jnp.sum(
+                weights_prime[: self.num_elites] ** 2
+            )  # Eq. (8)
+            mu_eff_minus = jnp.sum(weights_prime[self.num_elites :]) ** 2 / jnp.sum(
+                weights_prime[self.num_elites :] ** 2
+            )  # Table 1
 
         # Decay rate for cumulation path
         c_c = (4 + mu_eff / self.num_dims) / (
@@ -113,31 +117,35 @@ class CMA_ES(DistributionBasedAlgorithm):
         c_1 = alpha_cov / ((self.max_num_dims_sq + 1.3) ** 2 + mu_eff)  # Eq. (57)
 
         # Learning rate for rank-mu update
-        c_mu = jnp.minimum(
-            1 - c_1 - 1e-8,  # 1e-8 is for large population size
-            alpha_cov
-            * (mu_eff + 1 / mu_eff - 2)
-            / ((self.max_num_dims_sq + 2) ** 2 + alpha_cov * mu_eff / 2),
-        )  # Eq. (58)
+        if self.population_size == 1:
+            c_mu = jnp.asarray(0.0)
+            weights = jnp.ones((1,))
+        else:
+            c_mu = jnp.minimum(
+                1 - c_1 - 1e-8,  # 1e-8 is for large population size
+                alpha_cov
+                * (mu_eff + 1 / mu_eff - 2)
+                / ((self.max_num_dims_sq + 2) ** 2 + alpha_cov * mu_eff / 2),
+            )  # Eq. (58)
 
-        # Minimum alpha
-        min_alpha = jnp.minimum(
-            1 + c_1 / c_mu,  # Eq. (50)
-            1 + (2 * mu_eff_minus) / (mu_eff + 2),  # Eq. (51)
-        )
-        min_alpha = jnp.minimum(
-            min_alpha,
-            (1 - c_1 - c_mu) / (self.num_dims * c_mu),  # Eq. (52)
-        )
+            # Minimum alpha
+            min_alpha = jnp.minimum(
+                1 + c_1 / c_mu,  # Eq. (50)
+                1 + (2 * mu_eff_minus) / (mu_eff + 2),  # Eq. (51)
+            )
+            min_alpha = jnp.minimum(
+                min_alpha,
+                (1 - c_1 - c_mu) / (self.num_dims * c_mu),  # Eq. (52)
+            )
 
-        # Eq. (53)
-        positive_sum = jnp.sum(weights_prime * (weights_prime > 0))
-        negative_sum = jnp.sum(jnp.abs(weights_prime * (weights_prime < 0)))
-        weights = jnp.where(
-            weights_prime >= 0,
-            weights_prime / positive_sum,
-            self.use_negative_weights * min_alpha * weights_prime / negative_sum,
-        )
+            # Eq. (53)
+            positive_sum = jnp.sum(weights_prime * (weights_prime > 0))
+            negative_sum = jnp.sum(jnp.abs(weights_prime * (weights_prime < 0)))
+            weights = jnp.where(
+                weights_prime >= 0,
+                weights_prime / positive_sum,
+                self.use_negative_weights * min_alpha * weights_prime / negative_sum,
+            )
 
         # Learning rate for mean
         c_mean = 1.0  # Eq. (54)
@@ -196,7 +204,7 @@ class CMA_ES(DistributionBasedAlgorithm):
 
         # Sample new population
         z = jax.random.normal(key, (self.population_size, self.num_dims))  # Eq. (38)
-        z = (z @ jnp.diag(D).T) @ B.T  # Eq. (39)
+        z = (z * D) @ B.T  # Eq. (39)
         population = state.mean + state.std * z  # Eq. (40)
 
         return population, state.replace(C=C, B=B, D=D)
@@ -302,11 +310,11 @@ class CMA_ES(DistributionBasedAlgorithm):
         """Compute the rank-mu update term for the covariance matrix."""
         w_o = fitness * jnp.where(
             fitness >= 0,
-            1,
+            1.0,
             self.num_dims
             / jnp.clip(jnp.sum(jnp.square(C_inv_sqrt_y_k), axis=-1), min=1e-8),
         )  # Eq. (46)
-        return jnp.einsum("i,ij,ik->jk", w_o, y_k, y_k)
+        return (y_k * w_o[:, None]).T @ y_k
 
     def update_C(
         self,
